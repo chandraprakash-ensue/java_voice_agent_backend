@@ -65,6 +65,12 @@ public class SecurityConfig {
                                 "/api/v1/admin/tenants"
                         ).hasRole("SUPER_ADMIN")
 
+                        .requestMatchers(
+                                HttpMethod.GET,
+                                "/actuator/health",
+                                "/actuator/prometheus"
+                        ).permitAll()
+
                         .anyRequest().denyAll()
                 )
 
