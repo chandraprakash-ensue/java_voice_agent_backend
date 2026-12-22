@@ -1,0 +1,75 @@
+package com.calling.agent_server.tenant.entity;
+
+import com.calling.agent_server.tenant.enums.ReviewStatus;
+import com.calling.agent_server.tenant.enums.TenantStatus;
+import jakarta.persistence.*;
+import org.hibernate.annotations.CreationTimestamp;
+
+import java.time.Instant;
+import java.util.UUID;
+
+@Entity
+@Table(name = "tenants")
+public class Tenant {
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.UUID)
+    private UUID id;
+
+    @Column(name = "business_name", nullable = false, length=150)
+    private String businessName;
+
+    @Column(name = "business_use_case", columnDefinition = "TEXT")
+    private String businessUseCase;
+
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false, length = 30)
+    private TenantStatus status = TenantStatus.PENDING_VERIFICATION;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "review_status", nullable = false, length = 20)
+    private ReviewStatus reviewStatus = ReviewStatus.NOT_SUBMITTED;
+
+    @CreationTimestamp
+    @Column(name = "created_at", nullable = false, updatable = false)
+    private Instant createdAt;
+
+    @CreationTimestamp
+    @Column(name = "updated_at", nullable = false)
+    private Instant updatedAt;
+
+    protected Tenant(){}
+
+    public Tenant(String businessName, String businessUseCase){
+        this.businessName = businessName;
+        this.businessUseCase = businessUseCase;
+    }
+
+    public UUID getId() {
+        return id;
+    }
+
+    public String getBusinessName() {
+        return businessName;
+    }
+
+    public String getBusinessUseCase() {
+        return businessUseCase;
+    }
+
+    public TenantStatus getStatus() {
+        return status;
+    }
+
+    public ReviewStatus getReviewStatus() {
+        return reviewStatus;
+    }
+
+    public Instant getCreatedAt() {
+        return createdAt;
+    }
+
+    public Instant getUpdatedAt() {
+        return updatedAt;
+    }
+}
