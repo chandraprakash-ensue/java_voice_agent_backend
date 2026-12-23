@@ -15,6 +15,7 @@ import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -37,6 +38,8 @@ import static org.hamcrest.Matchers.hasSize;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
@@ -49,6 +52,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class AgentMutationIntegrationTest extends PostgresIntegrationTest {
 
     private static final String ENDPOINT = "/api/v1/agents/{agentId}";
+    private static final String STATUS_ENDPOINT = ENDPOINT + "/status";
     private static final String CONFIGURATION = """
             {"title":"  Updated Sales Agent  ","systemPrompt":"Updated system instructions",
              "openingMessage":"Updated greeting","settings":{"language":"en-IN"}}
@@ -70,7 +74,105 @@ class AgentMutationIntegrationTest extends PostgresIntegrationTest {
         tenant = saveTenant(TenantStatus.ACTIVE);
         admin = saveUser(tenant, Role.TENANT_ADMIN, true);
         User creator = saveUser(tenant, Role.TENANT_ADMIN, true);
-        agent = saveAgent(tenant, creator, AgentStatus.ACTIVE);
+        agent = saveAgent(tenant, creator, AgentStatus.PUBLISHED);
+    }
+
+    @Test
+    void newlyCreatedAgentStartsAsDraft() throws Exception {
+        MvcResult result = mockMvc.perform(post("/api/v1/agents").header("Authorization", bearer(admin))
+                        .contentType("application/json").content(CONFIGURATION))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.status").value("DRAFT"))
+                .andReturn();
+        UUID id = UUID.fromString(JsonMapper.builder().build().readTree(result.getResponse().getContentAsString())
+                .get("agentId").asText());
+        entityManager.flush();
+        entityManager.clear();
+        assertThat(agentRepository.findById(id).orElseThrow().getStatus()).isEqualTo(AgentStatus.DRAFT);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "DRAFT,PUBLISHED",
+            "DRAFT,ARCHIVED",
+            "PUBLISHED,DRAFT",
+            "PUBLISHED,ARCHIVED",
+            "ARCHIVED,DRAFT"
+    })
+    void allowedLifecycleTransitionsPreserveAgentConfiguration(AgentStatus from, AgentStatus to) throws Exception {
+        UUID id = agent.getId();
+        agent.setStatus(from);
+        agentRepository.saveAndFlush(agent);
+        entityManager.clear();
+        Agent original = agentRepository.findById(id).orElseThrow();
+        Instant createdAt = original.getCreatedAt();
+        Instant updatedAt = original.getUpdatedAt();
+        UUID creatorId = original.getCreatedBy().getId();
+        JsonNode originalSettings = original.getSettings();
+        Thread.sleep(20);
+
+        MvcResult result = mockMvc.perform(patch(STATUS_ENDPOINT, id).header("Authorization", bearer(admin))
+                        .contentType("application/json").content(statusBody(to)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.agentId").value(id.toString()))
+                .andExpect(jsonPath("$.tenantId").value(tenant.getId().toString()))
+                .andExpect(jsonPath("$.status").value(to.name()))
+                .andExpect(jsonPath("$.title").value("Original agent"))
+                .andExpect(jsonPath("$.systemPrompt").value("Original prompt"))
+                .andExpect(jsonPath("$.openingMessage").value("Original greeting"))
+                .andExpect(jsonPath("$.settings.previousKey").value("old"))
+                .andExpect(jsonPath("$.createdBy").value(creatorId.toString()))
+                .andReturn();
+
+        entityManager.clear();
+        Agent updated = agentRepository.findById(id).orElseThrow();
+        assertThat(updated.getStatus()).isEqualTo(to);
+        assertThat(updated.getTitle()).isEqualTo("Original agent");
+        assertThat(updated.getSystemPrompt()).isEqualTo("Original prompt");
+        assertThat(updated.getOpeningMessage()).isEqualTo("Original greeting");
+        assertThat(updated.getSettings()).isEqualTo(originalSettings);
+        assertThat(updated.getTenant().getId()).isEqualTo(tenant.getId());
+        assertThat(updated.getCreatedBy().getId()).isEqualTo(creatorId);
+        assertThat(updated.getCreatedAt()).isEqualTo(createdAt);
+        assertThat(updated.getUpdatedAt()).isAfter(updatedAt).isEqualTo(timestamp(result));
+        assertThat(updated.getDeletedAt()).isNull();
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "ARCHIVED,PUBLISHED",
+            "DRAFT,DRAFT",
+            "PUBLISHED,PUBLISHED",
+            "ARCHIVED,ARCHIVED"
+    })
+    void rejectsUnlistedLifecycleTransitions(AgentStatus from, AgentStatus to) throws Exception {
+        UUID id = agent.getId();
+        agent.setStatus(from);
+        agentRepository.saveAndFlush(agent);
+        entityManager.clear();
+        Instant updatedAt = agentRepository.findById(id).orElseThrow().getUpdatedAt();
+
+        mockMvc.perform(patch(STATUS_ENDPOINT, id).header("Authorization", bearer(admin))
+                        .contentType("application/json").content(statusBody(to)))
+                .andExpect(status().isConflict());
+
+        entityManager.clear();
+        Agent unchanged = agentRepository.findById(id).orElseThrow();
+        assertThat(unchanged.getStatus()).isEqualTo(from);
+        assertThat(unchanged.getUpdatedAt()).isEqualTo(updatedAt);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{}", "{\"status\":null}", "{\"status\":\"\"}", "{\"status\":\"ACTIVE\"}",
+            "{\"status\":\"INACTIVE\"}", "{\"status\":\"published\"}", "{\"status\":1}"
+    })
+    void rejectsInvalidStatusRequests(String body) throws Exception {
+        mockMvc.perform(patch(STATUS_ENDPOINT, agent.getId()).header("Authorization", bearer(admin))
+                        .contentType("application/json").content(body))
+                .andExpect(status().isBadRequest());
+        entityManager.clear();
+        assertThat(agentRepository.findById(agent.getId()).orElseThrow().getStatus()).isEqualTo(AgentStatus.PUBLISHED);
     }
 
     @Test
@@ -94,7 +196,7 @@ class AgentMutationIntegrationTest extends PostgresIntegrationTest {
                 .andExpect(jsonPath("$.openingMessage").value("Updated greeting"))
                 .andExpect(jsonPath("$.settings.language").value("en-IN"))
                 .andExpect(jsonPath("$.settings.previousKey").doesNotExist())
-                .andExpect(jsonPath("$.status").value("ACTIVE"))
+                .andExpect(jsonPath("$.status").value("PUBLISHED"))
                 .andExpect(jsonPath("$.createdBy").value(creatorId.toString()))
                 .andReturn();
 
@@ -106,7 +208,7 @@ class AgentMutationIntegrationTest extends PostgresIntegrationTest {
         assertThat(updated.getSettings()).isEqualTo(JsonNodeFactory.instance.objectNode().put("language", "en-IN"));
         assertThat(updated.getTenant().getId()).isEqualTo(tenant.getId());
         assertThat(updated.getCreatedBy().getId()).isEqualTo(creatorId);
-        assertThat(updated.getStatus()).isEqualTo(AgentStatus.ACTIVE);
+        assertThat(updated.getStatus()).isEqualTo(AgentStatus.PUBLISHED);
         assertThat(updated.getCreatedAt()).isEqualTo(createdAt);
         assertThat(updated.getUpdatedAt()).isAfter(oldUpdatedAt);
         assertThat(updated.getDeletedAt()).isNull();
@@ -169,10 +271,14 @@ class AgentMutationIntegrationTest extends PostgresIntegrationTest {
                     .andExpect(status().isNotFound());
             mockMvc.perform(delete(ENDPOINT, id).header("Authorization", token))
                     .andExpect(status().isNotFound());
+            mockMvc.perform(patch(STATUS_ENDPOINT, id).header("Authorization", token)
+                            .contentType("application/json").content(statusBody(AgentStatus.ARCHIVED)))
+                    .andExpect(status().isNotFound());
         }
         entityManager.clear();
         Agent untouched = agentRepository.findById(otherAgent.getId()).orElseThrow();
         assertThat(untouched.getTitle()).isEqualTo("Original agent");
+        assertThat(untouched.getStatus()).isEqualTo(AgentStatus.DRAFT);
         assertThat(untouched.getDeletedAt()).isNull();
     }
 
@@ -180,9 +286,9 @@ class AgentMutationIntegrationTest extends PostgresIntegrationTest {
     void softDeletionPreservesRecordAndExcludesItFromBothPaginatedListings() throws Exception {
         UUID id = agent.getId();
         Agent remaining = saveAgent(tenant, admin, AgentStatus.DRAFT);
-        Agent secondRemaining = saveAgent(tenant, admin, AgentStatus.INACTIVE);
+        Agent secondRemaining = saveAgent(tenant, admin, AgentStatus.ARCHIVED);
         Tenant otherTenant = saveTenant(TenantStatus.ACTIVE);
-        saveAgent(otherTenant, saveUser(otherTenant, Role.TENANT_ADMIN, true), AgentStatus.ACTIVE);
+        saveAgent(otherTenant, saveUser(otherTenant, Role.TENANT_ADMIN, true), AgentStatus.PUBLISHED);
         String token = bearer(admin);
         String rootToken = bearer(userRepository.saveAndFlush(User.createSuperAdmin("Root", randomEmail(), "unused")));
         entityManager.clear();
@@ -204,7 +310,7 @@ class AgentMutationIntegrationTest extends PostgresIntegrationTest {
         assertThat(deleted.getSystemPrompt()).isEqualTo("Original prompt");
         assertThat(deleted.getOpeningMessage()).isEqualTo("Original greeting");
         assertThat(deleted.getSettings()).isEqualTo(originalSettings);
-        assertThat(deleted.getStatus()).isEqualTo(AgentStatus.ACTIVE);
+        assertThat(deleted.getStatus()).isEqualTo(AgentStatus.PUBLISHED);
         assertThat(deleted.getCreatedBy().getId()).isEqualTo(creatorId);
         assertThat(deleted.getCreatedAt()).isEqualTo(createdAt);
         Instant deletedAt = deleted.getDeletedAt();
@@ -217,6 +323,9 @@ class AgentMutationIntegrationTest extends PostgresIntegrationTest {
                 .andExpect(status().isNotFound());
         mockMvc.perform(put(ENDPOINT, id).header("Authorization", token)
                         .contentType("application/json").content(CONFIGURATION))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(patch(STATUS_ENDPOINT, id).header("Authorization", token)
+                        .contentType("application/json").content(statusBody(AgentStatus.ARCHIVED)))
                 .andExpect(status().isNotFound());
         entityManager.clear();
         assertThat(agentRepository.findById(id).orElseThrow().getDeletedAt()).isEqualTo(deletedAt);
@@ -235,6 +344,9 @@ class AgentMutationIntegrationTest extends PostgresIntegrationTest {
         mockMvc.perform(put(ENDPOINT, agent.getId()).contentType("application/json").content(CONFIGURATION))
                 .andExpect(status().isUnauthorized());
         mockMvc.perform(delete(ENDPOINT, agent.getId())).andExpect(status().isUnauthorized());
+        mockMvc.perform(patch(STATUS_ENDPOINT, agent.getId()).contentType("application/json")
+                        .content(statusBody(AgentStatus.ARCHIVED)))
+                .andExpect(status().isUnauthorized());
         for (String token : List.of(bearer(disabled), bearer(member), bearer(root), staleRoleToken)) {
             assertMutationForbidden(token);
         }
@@ -258,6 +370,11 @@ class AgentMutationIntegrationTest extends PostgresIntegrationTest {
                     .andExpect(status().isOk())
                     .andExpect(header().string("Access-Control-Allow-Origin", "http://localhost:5173"));
         }
+        mockMvc.perform(options(STATUS_ENDPOINT, agent.getId()).header("Origin", "http://localhost:5173")
+                        .header("Access-Control-Request-Method", "PATCH")
+                        .header("Access-Control-Request-Headers", "Authorization,Content-Type"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Access-Control-Allow-Origin", "http://localhost:5173"));
     }
 
     private void assertListing(String path, String token, UUID firstId, UUID secondId) throws Exception {
@@ -279,6 +396,13 @@ class AgentMutationIntegrationTest extends PostgresIntegrationTest {
                 .andExpect(status().isForbidden());
         mockMvc.perform(delete(ENDPOINT, agent.getId()).header("Authorization", token))
                 .andExpect(status().isForbidden());
+        mockMvc.perform(patch(STATUS_ENDPOINT, agent.getId()).header("Authorization", token)
+                        .contentType("application/json").content(statusBody(AgentStatus.ARCHIVED)))
+                .andExpect(status().isForbidden());
+    }
+
+    private String statusBody(AgentStatus value) {
+        return "{\"status\":\"" + value.name() + "\"}";
     }
 
     private Tenant saveTenant(TenantStatus statusValue) {

@@ -4,6 +4,7 @@ import jakarta.servlet.DispatcherType;
 
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.annotation.Order;
 import org.springframework.core.env.Environment;
 import org.springframework.core.env.Profiles;
 import org.springframework.http.HttpMethod;
@@ -26,6 +27,7 @@ import java.util.List;
 public class SecurityConfig {
 
     @Bean
+    @Order(2)
     public SecurityFilterChain securityFilterChain(
             HttpSecurity http,
             JwtAuthenticationConverter jwtAuthenticationConverter,
@@ -95,6 +97,11 @@ public class SecurityConfig {
                         .requestMatchers(
                                     HttpMethod.PUT,
                                     "/api/v1/agents/*"
+                        ).hasRole("TENANT_ADMIN")
+
+                        .requestMatchers(
+                                    HttpMethod.PATCH,
+                                    "/api/v1/agents/*/status"
                         ).hasRole("TENANT_ADMIN")
 
                         .requestMatchers(

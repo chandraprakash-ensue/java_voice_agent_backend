@@ -13,6 +13,7 @@ import org.springframework.context.annotation.Profile;
 public class OpenApiConfig {
 
     public static final String BEARER_AUTH = "bearerAuth";
+    public static final String WORKER_AUTH = "workerAuth";
 
     @Bean
     public OpenAPI agentServerOpenApi() {
@@ -25,6 +26,11 @@ public class OpenApiConfig {
                                 .type(SecurityScheme.Type.HTTP)
                                 .scheme("bearer")
                                 .bearerFormat("JWT")
-                                .description("Use the access token returned by the login endpoint.")));
+                                .description("Use the access token returned by the login endpoint."))
+                        .addSecuritySchemes(WORKER_AUTH, new SecurityScheme()
+                                .type(SecurityScheme.Type.HTTP)
+                                .scheme("bearer")
+                                .bearerFormat("Opaque worker token")
+                                .description("Use the dedicated credential configured for the internal voice worker.")));
     }
 }

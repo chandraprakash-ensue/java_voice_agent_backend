@@ -2,6 +2,8 @@ package com.calling.agent_server.agent.controller;
 
 import com.calling.agent_server.agent.dto.AgentResponse;
 import com.calling.agent_server.agent.dto.CreateAgentRequest;
+import com.calling.agent_server.agent.dto.UpdateAgentStatusRequest;
+import com.calling.agent_server.agent.enums.AgentStatus;
 import com.calling.agent_server.agent.service.AgentService;
 
 import com.calling.agent_server.common.dto.PageResponse;
@@ -139,6 +141,34 @@ public class AgentController {
             @Parameter(hidden = true) Authentication authentication
     ) {
         return ResponseEntity.ok(agentService.updateAgent(agentId, request, authentication));
+    }
+
+    @PatchMapping("/{agentId}/status")
+    @PreAuthorize("hasRole('TENANT_ADMIN')")
+    @Operation(summary = "Update an agent's lifecycle status",
+            description = """
+                    Requires an enabled tenant administrator of an active tenant.
+                    Allowed transitions are DRAFT to PUBLISHED or ARCHIVED,
+                    PUBLISHED to DRAFT or ARCHIVED, and ARCHIVED to DRAFT.
+                    Returns the updated agent configuration and lifecycle status.
+                    """,
+            security = @SecurityRequirement(name = OpenApiConfig.BEARER_AUTH))
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "Agent status updated", useReturnTypeSchema = true),
+            @ApiResponse(responseCode = "400", description = "Invalid agent ID or status",
+                    content = @Content(mediaType = "application/problem+json", schema = @Schema(implementation = ProblemDetail.class))),
+            @ApiResponse(responseCode = "401", description = "Authentication required", content = @Content),
+            @ApiResponse(responseCode = "403", description = "Enabled tenant administrator of an active tenant required", content = @Content),
+            @ApiResponse(responseCode = "404", description = "Agent not found in the tenant or already deleted", content = @Content),
+            @ApiResponse(responseCode = "409", description = "Invalid lifecycle status transition", content = @Content)
+    })
+    public ResponseEntity<AgentResponse> updateAgentStatus(
+            @Parameter(description = "Unique identifier of the agent") @PathVariable UUID agentId,
+            @Valid @RequestBody UpdateAgentStatusRequest request,
+            @Parameter(hidden = true) Authentication authentication
+    ) {
+        return ResponseEntity.ok(agentService.updateAgentStatus(
+                agentId, AgentStatus.valueOf(request.status()), authentication));
     }
 
     @DeleteMapping("/{agentId}")

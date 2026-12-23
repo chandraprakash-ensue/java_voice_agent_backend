@@ -11,6 +11,12 @@ services:
       environment:
         MANAGEMENT_SERVER_ADDRESS: "0.0.0.0"
         SPRING_PROFILES_ACTIVE: dev
+        RECORDING_S3_BUCKET: ${RECORDING_S3_BUCKET:-}
+        JAVA_DISPATCH_TOKEN: ${JAVA_DISPATCH_TOKEN:-}
+        HISTORY_SIGNER_URL: ${HISTORY_SIGNER_URL:-http://host.docker.internal:7861}
+        PLAYBACK_TTL_SECONDS: ${PLAYBACK_TTL_SECONDS:-120}
+      extra_hosts:
+        - "host.docker.internal:host-gateway"
 
       volumes:
         - type: bind

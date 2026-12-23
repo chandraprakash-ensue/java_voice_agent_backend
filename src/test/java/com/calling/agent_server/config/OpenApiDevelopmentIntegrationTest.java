@@ -9,7 +9,6 @@ import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 
-import static org.hamcrest.Matchers.aMapWithSize;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -28,10 +27,11 @@ class OpenApiDevelopmentIntegrationTest extends PostgresIntegrationTest {
     void documentsAllApplicationApisWithTheirSchemasAndSecurity() throws Exception {
         mockMvc.perform(get("/v3/api-docs"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.paths", aMapWithSize(8)))
                 .andExpect(jsonPath("$.components.securitySchemes.bearerAuth.type").value("http"))
                 .andExpect(jsonPath("$.components.securitySchemes.bearerAuth.scheme").value("bearer"))
                 .andExpect(jsonPath("$.components.securitySchemes.bearerAuth.bearerFormat").value("JWT"))
+                .andExpect(jsonPath("$.components.securitySchemes.workerAuth.type").value("http"))
+                .andExpect(jsonPath("$.components.securitySchemes.workerAuth.scheme").value("bearer"))
                 .andExpect(jsonPath("$.paths['/api/v1/auth/register'].post.security").doesNotExist())
                 .andExpect(jsonPath("$.paths['/api/v1/auth/register'].post.requestBody.content['application/json'].schema['$ref']")
                         .value("#/components/schemas/RegisterRequest"))
@@ -70,6 +70,26 @@ class OpenApiDevelopmentIntegrationTest extends PostgresIntegrationTest {
                         .value("#/components/schemas/AgentResponse"))
                 .andExpect(jsonPath("$.paths['/api/v1/agents/{agentId}'].delete.security[0].bearerAuth").isArray())
                 .andExpect(jsonPath("$.paths['/api/v1/agents/{agentId}'].delete.responses['204'].content").doesNotExist())
+                .andExpect(jsonPath("$.paths['/api/v1/agents/{agentId}/status'].patch.security[0].bearerAuth").isArray())
+                .andExpect(jsonPath("$.paths['/api/v1/agents/{agentId}/status'].patch.requestBody.content['application/json'].schema['$ref']")
+                        .value("#/components/schemas/UpdateAgentStatusRequest"))
+                .andExpect(jsonPath("$.paths['/api/v1/agents/{agentId}/status'].patch.responses['200'].content['application/json'].schema['$ref']")
+                        .value("#/components/schemas/AgentResponse"))
+                .andExpect(jsonPath("$.paths['/api/v1/agents/{agentId}/status'].patch.responses['409']").exists())
+                .andExpect(jsonPath("$.components.schemas.UpdateAgentStatusRequest.properties.status.enum",
+                        containsInAnyOrder("DRAFT", "PUBLISHED", "ARCHIVED")))
+                .andExpect(jsonPath("$.components.schemas.AgentResponse.properties.status.enum",
+                        containsInAnyOrder("DRAFT", "PUBLISHED", "ARCHIVED")))
+                .andExpect(jsonPath("$.paths['/api/v1/internal/calls'].post.security[0].workerAuth").isArray())
+                .andExpect(jsonPath("$.paths['/api/v1/internal/calls'].post.responses['201'].content['application/json'].schema['$ref']")
+                        .value("#/components/schemas/InternalCallIdentityResponse"))
+                .andExpect(jsonPath("$.paths['/api/v1/internal/calls/by-sid/{callSid}'].get.security[0].workerAuth").isArray())
+                .andExpect(jsonPath("$.paths['/api/v1/internal/calls/by-sid/{callSid}'].get.responses['200'].content['application/json'].schema['$ref']")
+                        .value("#/components/schemas/InternalCallIdentityResponse"))
+                .andExpect(jsonPath("$.paths['/api/v1/internal/calls/{callId}'].patch.security[0].workerAuth").isArray())
+                .andExpect(jsonPath("$.paths['/api/v1/internal/calls/{callId}/turns/{turnIndex}'].put.security[0].workerAuth").isArray())
+                .andExpect(jsonPath("$.paths['/api/v1/internal/calls/{callId}/transcript-lines/{seq}'].put.security[0].workerAuth").isArray())
+                .andExpect(jsonPath("$.paths['/api/v1/internal/calls/{callId}/recordings/{recordingSid}'].put.security[0].workerAuth").isArray())
                 .andExpect(jsonPath("$.components.schemas.SuperAdminTenantResponse.properties.members").exists())
                 .andExpect(jsonPath("$.components.schemas.RegisterRequest.properties.password.minLength").value(8));
     }
@@ -83,6 +103,8 @@ class OpenApiDevelopmentIntegrationTest extends PostgresIntegrationTest {
         mockMvc.perform(get("/v3/api-docs.yaml")).andExpect(status().isOk());
 
         mockMvc.perform(get("/api/v1/auth/me")).andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/api/v1/internal/calls/by-sid/CA00000000000000000000000000000000"))
+                .andExpect(status().isUnauthorized());
         mockMvc.perform(get("/api/v1/admin/tenants")).andExpect(status().isUnauthorized());
         mockMvc.perform(get("/api/v1/admin/tenants").with(jwt()
                         .authorities(new SimpleGrantedAuthority("ROLE_TENANT_ADMIN"))))

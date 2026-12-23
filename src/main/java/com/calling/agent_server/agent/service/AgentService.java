@@ -73,6 +73,18 @@ public class AgentService {
 
     @Transactional
     @PreAuthorize("hasRole('TENANT_ADMIN')")
+    public AgentResponse updateAgentStatus(UUID agentId, AgentStatus targetStatus, Authentication authentication) {
+        User user = requireActiveTenantAdmin(authentication);
+        Agent agent = findAvailableAgent(agentId, user.getTenant().getId());
+        if (!agent.getStatus().canTransitionTo(targetStatus)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Invalid agent status transition");
+        }
+        agent.setStatus(targetStatus);
+        return toAgentResponse(agentRepository.saveAndFlush(agent));
+    }
+
+    @Transactional
+    @PreAuthorize("hasRole('TENANT_ADMIN')")
     public void deleteAgent(UUID agentId, Authentication authentication) {
         User user = requireActiveTenantAdmin(authentication);
         Agent agent = findAvailableAgent(agentId, user.getTenant().getId());
