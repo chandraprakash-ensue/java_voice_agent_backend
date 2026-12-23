@@ -61,6 +61,9 @@ public class Agent {
     @Column(name="updated_at")
     private Instant updatedAt;
 
+    @Column(name = "deleted_at")
+    private Instant deletedAt;
+
     public Agent() {
 
     }
@@ -131,5 +134,17 @@ public class Agent {
 
     public Instant getUpdatedAt() {
         return updatedAt;
+    }
+
+    public void markUpdated() {
+        this.updatedAt = Instant.now();
+    }
+
+    public Instant getDeletedAt() {
+        return deletedAt;
+    }
+
+    public void markDeleted() {
+        this.deletedAt = Instant.now();
     }
 }

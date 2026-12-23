@@ -4,6 +4,7 @@ import com.calling.agent_server.admin.dto.SuperAdminTenantResponse;
 import com.calling.agent_server.admin.dto.TenantAdminResponse;
 import com.calling.agent_server.admin.dto.TenantBusinessResponse;
 import com.calling.agent_server.admin.dto.TenantMemberResponse;
+import com.calling.agent_server.admin.dto.TenantReviewStatusResponse;
 import com.calling.agent_server.common.dto.PageResponse;
 import com.calling.agent_server.tenant.entity.Tenant;
 import com.calling.agent_server.tenant.enums.ReviewStatus;
@@ -11,14 +12,19 @@ import com.calling.agent_server.tenant.enums.TenantStatus;
 import com.calling.agent_server.tenant.repository.TenantRepository;
 import com.calling.agent_server.tenant.repository.TenantSpecifications;
 import com.calling.agent_server.user.enums.Role;
+import com.calling.agent_server.user.entity.User;
 import com.calling.agent_server.user.projection.TenantUserSummary;
 import com.calling.agent_server.user.repository.UserRepository;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.util.List;
 import java.util.Map;
@@ -42,6 +48,44 @@ public class AdminTenantService {
     ) {
         this.tenantRepository = tenantRepository;
         this.userRepository = userRepository;
+    }
+
+    @Transactional
+    @PreAuthorize("hasRole('SUPER_ADMIN')")
+    public TenantReviewStatusResponse updateReviewStatus(
+            UUID tenantId,
+            ReviewStatus reviewStatus,
+            Authentication authentication
+    ) {
+        if (authentication == null) {
+            throw new AccessDeniedException("Access denied");
+        }
+        UUID userId;
+        try {
+            userId = UUID.fromString(authentication.getName());
+        } catch (IllegalArgumentException exception) {
+            throw new AccessDeniedException("Access denied");
+        }
+
+        User user = userRepository.findById(userId)
+                .orElseThrow(() -> new AccessDeniedException("User not found"));
+        if (!user.isEnabled() || user.getRole() != Role.SUPER_ADMIN) {
+            throw new AccessDeniedException("Access denied");
+        }
+
+        if (reviewStatus != ReviewStatus.APPROVED && reviewStatus != ReviewStatus.REJECTED) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Review status must be APPROVED or REJECTED");
+        }
+
+        Tenant tenant = tenantRepository.findByIdForUpdate(tenantId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Tenant not found"));
+
+        if (tenant.getReviewStatus() != reviewStatus) {
+            tenant.setReviewStatus(reviewStatus);
+            tenantRepository.flush();
+        }
+
+        return new TenantReviewStatusResponse(tenant.getId(), tenant.getReviewStatus(), tenant.getUpdatedAt());
     }
 
     @Transactional(readOnly = true)

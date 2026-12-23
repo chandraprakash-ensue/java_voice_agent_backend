@@ -1,0 +1,321 @@
+package com.calling.agent_server.agent;
+
+import com.calling.agent_server.agent.entity.Agent;
+import com.calling.agent_server.agent.enums.AgentStatus;
+import com.calling.agent_server.agent.repository.AgentRepository;
+import com.calling.agent_server.auth.service.JwtService;
+import com.calling.agent_server.support.PostgresIntegrationTest;
+import com.calling.agent_server.tenant.entity.Tenant;
+import com.calling.agent_server.tenant.enums.TenantStatus;
+import com.calling.agent_server.tenant.repository.TenantRepository;
+import com.calling.agent_server.user.entity.User;
+import com.calling.agent_server.user.enums.Role;
+import com.calling.agent_server.user.repository.UserRepository;
+import jakarta.persistence.EntityManager;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.JsonNodeFactory;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.hasSize;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+@SpringBootTest
+@AutoConfigureMockMvc
+@Transactional
+class AgentMutationIntegrationTest extends PostgresIntegrationTest {
+
+    private static final String ENDPOINT = "/api/v1/agents/{agentId}";
+    private static final String CONFIGURATION = """
+            {"title":"  Updated Sales Agent  ","systemPrompt":"Updated system instructions",
+             "openingMessage":"Updated greeting","settings":{"language":"en-IN"}}
+            """;
+
+    @Autowired private MockMvc mockMvc;
+    @Autowired private JwtService jwtService;
+    @Autowired private TenantRepository tenantRepository;
+    @Autowired private UserRepository userRepository;
+    @Autowired private AgentRepository agentRepository;
+    @Autowired private EntityManager entityManager;
+
+    private Tenant tenant;
+    private User admin;
+    private Agent agent;
+
+    @BeforeEach
+    void createFixture() {
+        tenant = saveTenant(TenantStatus.ACTIVE);
+        admin = saveUser(tenant, Role.TENANT_ADMIN, true);
+        User creator = saveUser(tenant, Role.TENANT_ADMIN, true);
+        agent = saveAgent(tenant, creator, AgentStatus.ACTIVE);
+    }
+
+    @Test
+    void putReplacesConfigurationAndPreservesOwnershipCreatorAndLifecycle() throws Exception {
+        UUID id = agent.getId();
+        String token = bearer(admin);
+        entityManager.clear();
+        Agent previous = agentRepository.findById(id).orElseThrow();
+        Instant createdAt = previous.getCreatedAt();
+        Instant oldUpdatedAt = previous.getUpdatedAt();
+        UUID creatorId = previous.getCreatedBy().getId();
+        Thread.sleep(20);
+
+        MvcResult result = mockMvc.perform(put(ENDPOINT, id).header("Authorization", token)
+                        .contentType("application/json").content(CONFIGURATION))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.agentId").value(id.toString()))
+                .andExpect(jsonPath("$.tenantId").value(tenant.getId().toString()))
+                .andExpect(jsonPath("$.title").value("Updated Sales Agent"))
+                .andExpect(jsonPath("$.systemPrompt").value("Updated system instructions"))
+                .andExpect(jsonPath("$.openingMessage").value("Updated greeting"))
+                .andExpect(jsonPath("$.settings.language").value("en-IN"))
+                .andExpect(jsonPath("$.settings.previousKey").doesNotExist())
+                .andExpect(jsonPath("$.status").value("ACTIVE"))
+                .andExpect(jsonPath("$.createdBy").value(creatorId.toString()))
+                .andReturn();
+
+        entityManager.clear();
+        Agent updated = agentRepository.findById(id).orElseThrow();
+        assertThat(updated.getTitle()).isEqualTo("Updated Sales Agent");
+        assertThat(updated.getSystemPrompt()).isEqualTo("Updated system instructions");
+        assertThat(updated.getOpeningMessage()).isEqualTo("Updated greeting");
+        assertThat(updated.getSettings()).isEqualTo(JsonNodeFactory.instance.objectNode().put("language", "en-IN"));
+        assertThat(updated.getTenant().getId()).isEqualTo(tenant.getId());
+        assertThat(updated.getCreatedBy().getId()).isEqualTo(creatorId);
+        assertThat(updated.getStatus()).isEqualTo(AgentStatus.ACTIVE);
+        assertThat(updated.getCreatedAt()).isEqualTo(createdAt);
+        assertThat(updated.getUpdatedAt()).isAfter(oldUpdatedAt);
+        assertThat(updated.getDeletedAt()).isNull();
+        Instant firstUpdate = timestamp(result);
+        assertThat(firstUpdate).isEqualTo(updated.getUpdatedAt());
+
+        Thread.sleep(20);
+        MvcResult repeated = mockMvc.perform(put(ENDPOINT, id).header("Authorization", token)
+                        .contentType("application/json").content(CONFIGURATION))
+                .andExpect(status().isOk()).andReturn();
+        assertThat(timestamp(repeated)).isAfter(firstUpdate);
+        entityManager.clear();
+        assertThat(agentRepository.findById(id).orElseThrow().getUpdatedAt()).isEqualTo(timestamp(repeated));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", ",\"settings\":null"})
+    void omittedOrNullSettingsReplaceExistingSettingsWithEmptyObject(String settingsField) throws Exception {
+        String body = "{\"title\":\"Agent\",\"systemPrompt\":\"Prompt\",\"openingMessage\":\"Greeting\"" + settingsField + "}";
+        mockMvc.perform(put(ENDPOINT, agent.getId()).header("Authorization", bearer(admin))
+                        .contentType("application/json").content(body))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.settings").isEmpty());
+        entityManager.clear();
+        assertThat(agentRepository.findById(agent.getId()).orElseThrow().getSettings())
+                .isEqualTo(JsonNodeFactory.instance.objectNode());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"[]", "\"en-IN\"", "42", "true"})
+    void rejectsNonObjectSettings(String settings) throws Exception {
+        String body = "{\"title\":\"Agent\",\"systemPrompt\":\"Prompt\",\"openingMessage\":\"Greeting\",\"settings\":" + settings + "}";
+        mockMvc.perform(put(ENDPOINT, agent.getId()).header("Authorization", bearer(admin))
+                        .contentType("application/json").content(body))
+                .andExpect(status().isBadRequest());
+        assertThat(agent.getTitle()).isEqualTo("Original agent");
+    }
+
+    @Test
+    void putRequiresCompleteEditableConfiguration() throws Exception {
+        mockMvc.perform(put(ENDPOINT, agent.getId()).header("Authorization", bearer(admin))
+                        .contentType("application/json").content("{\"title\":\"Incomplete\"}"))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void ownershipComesFromDatabaseEvenWhenTokenContainsAnotherTenant() throws Exception {
+        Tenant otherTenant = saveTenant(TenantStatus.ACTIVE);
+        Agent otherAgent = saveAgent(otherTenant, saveUser(otherTenant, Role.TENANT_ADMIN, true), AgentStatus.DRAFT);
+        User staleTokenUser = new User(otherTenant, "Stale claim", randomEmail(), "unused", null);
+        ReflectionTestUtils.setField(staleTokenUser, "id", admin.getId());
+        String token = bearer(staleTokenUser);
+
+        mockMvc.perform(put(ENDPOINT, agent.getId()).header("Authorization", token)
+                        .contentType("application/json").content(CONFIGURATION))
+                .andExpect(status().isOk());
+        for (UUID id : List.of(otherAgent.getId(), UUID.randomUUID())) {
+            mockMvc.perform(put(ENDPOINT, id).header("Authorization", token)
+                            .contentType("application/json").content(CONFIGURATION))
+                    .andExpect(status().isNotFound());
+            mockMvc.perform(delete(ENDPOINT, id).header("Authorization", token))
+                    .andExpect(status().isNotFound());
+        }
+        entityManager.clear();
+        Agent untouched = agentRepository.findById(otherAgent.getId()).orElseThrow();
+        assertThat(untouched.getTitle()).isEqualTo("Original agent");
+        assertThat(untouched.getDeletedAt()).isNull();
+    }
+
+    @Test
+    void softDeletionPreservesRecordAndExcludesItFromBothPaginatedListings() throws Exception {
+        UUID id = agent.getId();
+        Agent remaining = saveAgent(tenant, admin, AgentStatus.DRAFT);
+        Agent secondRemaining = saveAgent(tenant, admin, AgentStatus.INACTIVE);
+        Tenant otherTenant = saveTenant(TenantStatus.ACTIVE);
+        saveAgent(otherTenant, saveUser(otherTenant, Role.TENANT_ADMIN, true), AgentStatus.ACTIVE);
+        String token = bearer(admin);
+        String rootToken = bearer(userRepository.saveAndFlush(User.createSuperAdmin("Root", randomEmail(), "unused")));
+        entityManager.clear();
+        Agent previous = agentRepository.findById(id).orElseThrow();
+        Instant createdAt = previous.getCreatedAt();
+        UUID creatorId = previous.getCreatedBy().getId();
+        JsonNode originalSettings = previous.getSettings();
+
+        mockMvc.perform(delete(ENDPOINT, id).header("Authorization", token))
+                .andExpect(status().isNoContent())
+                .andExpect(content().string(""));
+        entityManager.flush();
+        entityManager.clear();
+
+        Agent deleted = agentRepository.findById(id).orElseThrow();
+        assertThat(deleted.getDeletedAt()).isNotNull();
+        assertThat(deleted.getTenant().getId()).isEqualTo(tenant.getId());
+        assertThat(deleted.getTitle()).isEqualTo("Original agent");
+        assertThat(deleted.getSystemPrompt()).isEqualTo("Original prompt");
+        assertThat(deleted.getOpeningMessage()).isEqualTo("Original greeting");
+        assertThat(deleted.getSettings()).isEqualTo(originalSettings);
+        assertThat(deleted.getStatus()).isEqualTo(AgentStatus.ACTIVE);
+        assertThat(deleted.getCreatedBy().getId()).isEqualTo(creatorId);
+        assertThat(deleted.getCreatedAt()).isEqualTo(createdAt);
+        Instant deletedAt = deleted.getDeletedAt();
+
+        assertListing("/api/v1/agents", token, remaining.getId(), secondRemaining.getId());
+        assertListing("/api/v1/admin/tenants/" + tenant.getId() + "/agents", rootToken,
+                remaining.getId(), secondRemaining.getId());
+
+        mockMvc.perform(delete(ENDPOINT, id).header("Authorization", token))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(put(ENDPOINT, id).header("Authorization", token)
+                        .contentType("application/json").content(CONFIGURATION))
+                .andExpect(status().isNotFound());
+        entityManager.clear();
+        assertThat(agentRepository.findById(id).orElseThrow().getDeletedAt()).isEqualTo(deletedAt);
+    }
+
+    @Test
+    void disabledOrDemotedAccountsAndOtherRolesCannotMutateAgents() throws Exception {
+        User disabled = saveUser(tenant, Role.TENANT_ADMIN, false);
+        User member = saveUser(tenant, Role.TENANT_MEMBER, true);
+        User root = userRepository.saveAndFlush(User.createSuperAdmin("Root", randomEmail(), "unused"));
+        User demoted = saveUser(tenant, Role.TENANT_ADMIN, true);
+        String staleRoleToken = bearer(demoted);
+        ReflectionTestUtils.setField(demoted, "role", Role.TENANT_MEMBER);
+        userRepository.saveAndFlush(demoted);
+
+        mockMvc.perform(put(ENDPOINT, agent.getId()).contentType("application/json").content(CONFIGURATION))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(delete(ENDPOINT, agent.getId())).andExpect(status().isUnauthorized());
+        for (String token : List.of(bearer(disabled), bearer(member), bearer(root), staleRoleToken)) {
+            assertMutationForbidden(token);
+        }
+        assertThat(agent.getDeletedAt()).isNull();
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = TenantStatus.class, names = {"PENDING_VERIFICATION", "SUSPENDED", "CLOSED"})
+    void inactiveTenantsCannotMutateAgents(TenantStatus statusValue) throws Exception {
+        String token = bearer(admin);
+        ReflectionTestUtils.setField(tenant, "status", statusValue);
+        tenantRepository.saveAndFlush(tenant);
+        assertMutationForbidden(token);
+    }
+
+    @Test
+    void existingFrontendOriginCanPreflightNewMethods() throws Exception {
+        for (String method : List.of("PUT", "DELETE")) {
+            mockMvc.perform(options(ENDPOINT, agent.getId()).header("Origin", "http://localhost:5173")
+                            .header("Access-Control-Request-Method", method).header("Access-Control-Request-Headers", "Authorization,Content-Type"))
+                    .andExpect(status().isOk())
+                    .andExpect(header().string("Access-Control-Allow-Origin", "http://localhost:5173"));
+        }
+    }
+
+    private void assertListing(String path, String token, UUID firstId, UUID secondId) throws Exception {
+        mockMvc.perform(get(path).header("Authorization", token).param("size", "20"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content", hasSize(2)))
+                .andExpect(jsonPath("$.content[*].agentId", org.hamcrest.Matchers.containsInAnyOrder(firstId.toString(), secondId.toString())))
+                .andExpect(jsonPath("$.totalElements").value(2));
+        mockMvc.perform(get(path).header("Authorization", token).param("size", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content", hasSize(1)))
+                .andExpect(jsonPath("$.totalElements").value(2))
+                .andExpect(jsonPath("$.totalPages").value(2));
+    }
+
+    private void assertMutationForbidden(String token) throws Exception {
+        mockMvc.perform(put(ENDPOINT, agent.getId()).header("Authorization", token)
+                        .contentType("application/json").content(CONFIGURATION))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(delete(ENDPOINT, agent.getId()).header("Authorization", token))
+                .andExpect(status().isForbidden());
+    }
+
+    private Tenant saveTenant(TenantStatus statusValue) {
+        Tenant result = new Tenant("Test tenant", null);
+        ReflectionTestUtils.setField(result, "status", statusValue);
+        return tenantRepository.saveAndFlush(result);
+    }
+
+    private User saveUser(Tenant tenant, Role role, boolean enabled) {
+        User user = new User(tenant, "Test user", randomEmail(), "unused", null);
+        ReflectionTestUtils.setField(user, "role", role);
+        ReflectionTestUtils.setField(user, "enabled", enabled);
+        return userRepository.saveAndFlush(user);
+    }
+
+    private Agent saveAgent(Tenant tenant, User creator, AgentStatus statusValue) {
+        Agent result = new Agent();
+        result.setTenant(tenant);
+        result.setTitle("Original agent");
+        result.setSystemPrompt("Original prompt");
+        result.setOpeningMessage("Original greeting");
+        result.setSettings(JsonNodeFactory.instance.objectNode().put("previousKey", "old"));
+        result.setStatus(statusValue);
+        result.setCreatedBy(creator);
+        return agentRepository.saveAndFlush(result);
+    }
+
+    private String bearer(User user) {
+        return "Bearer " + jwtService.generateToken(user);
+    }
+
+    private String randomEmail() {
+        return UUID.randomUUID() + "@example.test";
+    }
+
+    private Instant timestamp(MvcResult result) throws Exception {
+        return Instant.parse(JsonMapper.builder().build().readTree(result.getResponse().getContentAsString())
+                .get("updatedAt").asText());
+    }
+}

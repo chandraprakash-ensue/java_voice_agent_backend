@@ -66,6 +66,10 @@ public class Tenant {
         return reviewStatus;
     }
 
+    public void setReviewStatus(ReviewStatus reviewStatus) {
+        this.reviewStatus = reviewStatus;
+    }
+
     public Instant getCreatedAt() {
         return createdAt;
     }

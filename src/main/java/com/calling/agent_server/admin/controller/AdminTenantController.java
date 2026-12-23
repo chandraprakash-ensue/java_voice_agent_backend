@@ -1,6 +1,8 @@
 package com.calling.agent_server.admin.controller;
 
 import com.calling.agent_server.admin.dto.SuperAdminTenantResponse;
+import com.calling.agent_server.admin.dto.TenantReviewStatusResponse;
+import com.calling.agent_server.admin.dto.UpdateTenantReviewStatusRequest;
 import com.calling.agent_server.admin.service.AdminTenantService;
 import com.calling.agent_server.agent.dto.AgentResponse;
 import com.calling.agent_server.agent.service.AgentService;
@@ -18,6 +20,7 @@ import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.Size;
@@ -49,6 +52,27 @@ public class AdminTenantController {
     ) {
         this.adminTenantService = adminTenantService;
         this.agentService = agentService;
+    }
+
+    @PatchMapping("/{tenantId}/review-status")
+    @Operation(summary = "Update tenant review status",
+            description = "Requires an enabled SUPER_ADMIN. Accepts APPROVED or REJECTED. Repeating the current decision leaves the timestamp unchanged.",
+            security = @SecurityRequirement(name = OpenApiConfig.BEARER_AUTH))
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "Review decision saved", useReturnTypeSchema = true),
+            @ApiResponse(responseCode = "400", description = "Invalid tenant ID or review status",
+                    content = @Content(mediaType = "application/problem+json", schema = @Schema(implementation = ProblemDetail.class))),
+            @ApiResponse(responseCode = "401", description = "Authentication required", content = @Content),
+            @ApiResponse(responseCode = "403", description = "Enabled Super Admin account required", content = @Content),
+            @ApiResponse(responseCode = "404", description = "Tenant not found", content = @Content)
+    })
+    public ResponseEntity<TenantReviewStatusResponse> updateReviewStatus(
+            @Parameter(description = "Unique identifier of the tenant") @PathVariable UUID tenantId,
+            @Valid @RequestBody UpdateTenantReviewStatusRequest request,
+            @Parameter(hidden = true) Authentication authentication
+    ) {
+        return ResponseEntity.ok(adminTenantService.updateReviewStatus(
+                tenantId, ReviewStatus.valueOf(request.reviewStatus()), authentication));
     }
 
     // Fetch all tenants

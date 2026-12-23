@@ -83,13 +83,23 @@ public class SecurityConfig {
                         ).hasRole("SUPER_ADMIN")
 
                         .requestMatchers(
+                                HttpMethod.PATCH,
+                                "/api/v1/admin/tenants/*/review-status"
+                        ).hasRole("SUPER_ADMIN")
+
+                        .requestMatchers(
                                 HttpMethod.POST,
                                 "/api/v1/agents"
                         ).hasRole("TENANT_ADMIN")
 
                         .requestMatchers(
-                                    HttpMethod.POST,
-                                    "/api/v1/agents"
+                                    HttpMethod.PUT,
+                                    "/api/v1/agents/*"
+                        ).hasRole("TENANT_ADMIN")
+
+                        .requestMatchers(
+                                    HttpMethod.DELETE,
+                                    "/api/v1/agents/*"
                         ).hasRole("TENANT_ADMIN")
 
                         .requestMatchers(
@@ -128,7 +138,7 @@ public class SecurityConfig {
         );
 
         config.setAllowedMethods(
-                List.of("GET", "POST", "OPTIONS")
+                List.of("GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS")
         );
 
         config.setAllowedHeaders(

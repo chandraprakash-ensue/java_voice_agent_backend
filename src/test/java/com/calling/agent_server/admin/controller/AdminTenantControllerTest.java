@@ -5,6 +5,7 @@ import com.calling.agent_server.admin.dto.TenantAdminResponse;
 import com.calling.agent_server.admin.dto.TenantBusinessResponse;
 import com.calling.agent_server.admin.dto.TenantMemberResponse;
 import com.calling.agent_server.admin.service.AdminTenantService;
+import com.calling.agent_server.agent.service.AgentService;
 import com.calling.agent_server.auth.service.JwtService;
 import com.calling.agent_server.common.dto.PageResponse;
 import com.calling.agent_server.config.JwtConfig;
@@ -63,6 +64,9 @@ class AdminTenantControllerTest {
 
     @MockitoBean
     private AdminTenantService adminTenantService;
+
+    @MockitoBean
+    private AgentService agentService;
 
     @Test
     void superAdminWithoutTenantRetrievesTenants() throws Exception {

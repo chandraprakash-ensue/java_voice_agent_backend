@@ -28,7 +28,7 @@ class OpenApiDevelopmentIntegrationTest extends PostgresIntegrationTest {
     void documentsAllApplicationApisWithTheirSchemasAndSecurity() throws Exception {
         mockMvc.perform(get("/v3/api-docs"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.paths", aMapWithSize(6)))
+                .andExpect(jsonPath("$.paths", aMapWithSize(8)))
                 .andExpect(jsonPath("$.components.securitySchemes.bearerAuth.type").value("http"))
                 .andExpect(jsonPath("$.components.securitySchemes.bearerAuth.scheme").value("bearer"))
                 .andExpect(jsonPath("$.components.securitySchemes.bearerAuth.bearerFormat").value("JWT"))
@@ -40,9 +40,6 @@ class OpenApiDevelopmentIntegrationTest extends PostgresIntegrationTest {
                 .andExpect(jsonPath("$.paths['/api/v1/auth/register'].post.responses['409']").exists())
 
 
-                .andExpect(
-                        jsonPath("$.paths['/api/v1/agents'].post").exists()
-                )
                 .andExpect(
                         jsonPath("$.paths['/api/v1/agents'].post").exists()
                 )
@@ -63,6 +60,16 @@ class OpenApiDevelopmentIntegrationTest extends PostgresIntegrationTest {
                 .andExpect(jsonPath("$.paths['/api/v1/admin/tenants'].get.parameters[*].name",
                         containsInAnyOrder("page", "size", "search", "status", "reviewStatus")))
                 .andExpect(jsonPath("$.paths['/api/v1/admin/tenants'].get.responses['200'].content['application/json'].schema['$ref']").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/admin/tenants/{tenantId}/review-status'].patch.security[0].bearerAuth").isArray())
+                .andExpect(jsonPath("$.paths['/api/v1/admin/tenants/{tenantId}/review-status'].patch.responses['200'].content['application/json'].schema['$ref']")
+                        .value("#/components/schemas/TenantReviewStatusResponse"))
+                .andExpect(jsonPath("$.components.schemas.UpdateTenantReviewStatusRequest.properties.reviewStatus.enum",
+                        containsInAnyOrder("APPROVED", "REJECTED")))
+                .andExpect(jsonPath("$.paths['/api/v1/agents/{agentId}'].put.security[0].bearerAuth").isArray())
+                .andExpect(jsonPath("$.paths['/api/v1/agents/{agentId}'].put.responses['200'].content['application/json'].schema['$ref']")
+                        .value("#/components/schemas/AgentResponse"))
+                .andExpect(jsonPath("$.paths['/api/v1/agents/{agentId}'].delete.security[0].bearerAuth").isArray())
+                .andExpect(jsonPath("$.paths['/api/v1/agents/{agentId}'].delete.responses['204'].content").doesNotExist())
                 .andExpect(jsonPath("$.components.schemas.SuperAdminTenantResponse.properties.members").exists())
                 .andExpect(jsonPath("$.components.schemas.RegisterRequest.properties.password.minLength").value(8));
     }

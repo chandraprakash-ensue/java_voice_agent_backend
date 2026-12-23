@@ -50,59 +50,33 @@ public class AgentService {
             CreateAgentRequest request,
             Authentication authentication
     ) {
-        UUID userId = UUID.fromString(authentication.getName());
-
-        User user = userRepository.findById(userId)
-                .orElseThrow(() -> new AccessDeniedException("User not found"));
-
-        if (!user.isEnabled() || user.getRole() != Role.TENANT_ADMIN){
-            throw new AccessDeniedException("User is not authorized to create agents");
-        }
-
-        Tenant tenant = user.getTenant();
-
-        if(tenant == null || tenant.getStatus() != TenantStatus.ACTIVE){
-            throw new AccessDeniedException("Tenant is not active, possibly verification is pending");
-        }
-
-        JsonNode settings = request.settings();
-
-        if(settings == null || settings.isNull()) {
-            settings = JsonNodeFactory.instance.objectNode();
-        }
-
-        if(!settings.isObject()){
-            throw new ResponseStatusException(
-                    HttpStatus.BAD_REQUEST,
-                    "Settings must be a JSON object"
-            );
-
-        }
+        User user = requireActiveTenantAdmin(authentication);
 
         Agent agent = new Agent();
-
-        agent.setTenant(tenant);
-        agent.setTitle(request.title().trim());
-        agent.setSystemPrompt(request.systemPrompt());
-        agent.setOpeningMessage(request.openingMessage());
-        agent.setSettings(settings);
+        agent.setTenant(user.getTenant());
+        applyConfiguration(agent, request);
         agent.setStatus(AgentStatus.DRAFT);
         agent.setCreatedBy(user);
 
-        Agent savedAgent = agentRepository.save(agent);
+        return toAgentResponse(agentRepository.save(agent));
+    }
 
-        return new AgentResponse(
-                savedAgent.getId(),
-                tenant.getId(),
-                savedAgent.getTitle(),
-                savedAgent.getSystemPrompt(),
-                savedAgent.getOpeningMessage(),
-                savedAgent.getSettings(),
-                savedAgent.getStatus(),
-                user.getId(),
-                savedAgent.getCreatedAt(),
-                savedAgent.getUpdatedAt()
-        );
+    @Transactional
+    @PreAuthorize("hasRole('TENANT_ADMIN')")
+    public AgentResponse updateAgent(UUID agentId, CreateAgentRequest request, Authentication authentication) {
+        User user = requireActiveTenantAdmin(authentication);
+        Agent agent = findAvailableAgent(agentId, user.getTenant().getId());
+        applyConfiguration(agent, request);
+        agent.markUpdated();
+        return toAgentResponse(agentRepository.saveAndFlush(agent));
+    }
+
+    @Transactional
+    @PreAuthorize("hasRole('TENANT_ADMIN')")
+    public void deleteAgent(UUID agentId, Authentication authentication) {
+        User user = requireActiveTenantAdmin(authentication);
+        Agent agent = findAvailableAgent(agentId, user.getTenant().getId());
+        agent.markDeleted();
     }
 
     @Transactional(readOnly = true)
@@ -112,22 +86,77 @@ public class AgentService {
             int page,
             int size
     ) {
-        UUID userId = UUID.fromString(authentication.getName());
+        User user = requireActiveTenantAdmin(authentication);
+        return findAgentsByTenant(user.getTenant().getId(), page, size);
+    }
 
-        User user = userRepository.findById(userId)
-                .orElseThrow(() -> new AccessDeniedException("User not found"));
+    @Transactional(readOnly = true)
+    @PreAuthorize("hasRole('SUPER_ADMIN')")
+    public PageResponse<AgentResponse> getTenantAgents(
+            UUID tenantId,
+            Authentication authentication,
+            int page,
+            int size
+    ) {
+        requireEnabledUser(authentication, Role.SUPER_ADMIN);
 
-        if(!user.isEnabled() || user.getRole() != Role.TENANT_ADMIN) {
+        if (!tenantRepository.existsById(tenantId)) {
+            throw new ResponseStatusException(
+                    HttpStatus.NOT_FOUND,
+                    "Tenant not found"
+            );
+        }
+
+        return findAgentsByTenant(tenantId, page, size);
+    }
+
+    private Agent findAvailableAgent(UUID agentId, UUID tenantId) {
+        return agentRepository.findByIdAndTenant_IdAndDeletedAtIsNull(agentId, tenantId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Agent not found"));
+    }
+
+    private void applyConfiguration(Agent agent, CreateAgentRequest request) {
+        JsonNode settings = request.settings();
+        if (settings == null || settings.isNull()) {
+            settings = JsonNodeFactory.instance.objectNode();
+        }
+        if (!settings.isObject()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Settings must be a JSON object");
+        }
+
+        agent.setTitle(request.title().trim());
+        agent.setSystemPrompt(request.systemPrompt());
+        agent.setOpeningMessage(request.openingMessage());
+        agent.setSettings(settings);
+    }
+
+    private User requireActiveTenantAdmin(Authentication authentication) {
+        User user = requireEnabledUser(authentication, Role.TENANT_ADMIN);
+        Tenant tenant = user.getTenant();
+        if (tenant == null || tenant.getStatus() != TenantStatus.ACTIVE) {
+            throw new AccessDeniedException("Tenant is not active");
+        }
+        return user;
+    }
+
+    private User requireEnabledUser(Authentication authentication, Role role) {
+        if (authentication == null) {
             throw new AccessDeniedException("Access denied");
         }
 
-        Tenant tenant = user.getTenant();
-
-        if(tenant == null || tenant.getStatus() != TenantStatus.ACTIVE) {
-            throw new AccessDeniedException("Tenant is not active");
+        UUID userId;
+        try {
+            userId = UUID.fromString(authentication.getName());
+        } catch (IllegalArgumentException exception) {
+            throw new AccessDeniedException("Access denied");
         }
 
-        return findAgentsByTenant(tenant.getId(), page, size);
+        User user = userRepository.findById(userId)
+                .orElseThrow(() -> new AccessDeniedException("User not found"));
+        if (!user.isEnabled() || user.getRole() != role) {
+            throw new AccessDeniedException("Access denied");
+        }
+        return user;
     }
 
     private PageResponse<AgentResponse> findAgentsByTenant(
@@ -135,7 +164,6 @@ public class AgentService {
             int page,
             int size
     ) {
-
         if (page < 0 || size < 1 || size > 100) {
             throw new ResponseStatusException(
                     HttpStatus.BAD_REQUEST,
@@ -153,22 +181,13 @@ public class AgentService {
         );
 
         Page<AgentResponse> result = agentRepository
-                .findAllByTenant_Id(tenantId, pageable)
+                .findAllByTenant_IdAndDeletedAtIsNull(tenantId, pageable)
                 .map(this::toAgentResponse);
 
-        return new PageResponse<>(
-                result.getContent(),
-                result.getNumber(),
-                result.getSize(),
-                result.getTotalElements(),
-                result.getTotalPages(),
-                result.isFirst(),
-                result.isLast()
-        );
+        return PageResponse.from(result);
     }
 
     private AgentResponse toAgentResponse(Agent agent) {
-
         return new AgentResponse(
                 agent.getId(),
                 agent.getTenant().getId(),
@@ -181,35 +200,5 @@ public class AgentService {
                 agent.getCreatedAt(),
                 agent.getUpdatedAt()
         );
-    }
-
-    @Transactional(readOnly = true)
-    @PreAuthorize("hasRole('SUPER_ADMIN')")
-    public PageResponse<AgentResponse> getTenantAgents(
-            UUID tenantId,
-            Authentication authentication,
-            int page,
-            int size
-    ) {
-
-        UUID userId = UUID.fromString(authentication.getName());
-
-        User user = userRepository.findById(userId)
-                .orElseThrow(() ->
-                        new AccessDeniedException("User not found"));
-
-        if (!user.isEnabled() ||
-                user.getRole() != Role.SUPER_ADMIN) {
-            throw new AccessDeniedException("Access denied");
-        }
-
-        if (!tenantRepository.existsById(tenantId)) {
-            throw new ResponseStatusException(
-                    HttpStatus.NOT_FOUND,
-                    "Tenant not found"
-            );
-        }
-
-        return findAgentsByTenant(tenantId, page, size);
     }
 }

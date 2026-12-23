@@ -5,6 +5,7 @@ import com.calling.agent_server.agent.dto.CreateAgentRequest;
 import com.calling.agent_server.agent.service.AgentService;
 
 import com.calling.agent_server.common.dto.PageResponse;
+import com.calling.agent_server.config.OpenApiConfig;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.Content;
@@ -24,13 +25,15 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.UUID;
+
 @RestController
 @RequestMapping("/api/v1/agents")
 @Tag(
         name = "Agents",
         description = "APIs for managing tenant voice agents"
 )
-@SecurityRequirement(name = "bearerAuth")
+@SecurityRequirement(name = OpenApiConfig.BEARER_AUTH)
 public class AgentController {
 
     private final AgentService agentService;
@@ -115,6 +118,48 @@ public class AgentController {
         return ResponseEntity
                 .status(HttpStatus.CREATED)
                 .body(response);
+    }
+
+    @PutMapping("/{agentId}")
+    @PreAuthorize("hasRole('TENANT_ADMIN')")
+    @Operation(summary = "Replace an agent's editable configuration",
+            description = "Requires an enabled tenant administrator of an active tenant. Replaces title, prompts and settings. Omitted or null settings become an empty object.",
+            security = @SecurityRequirement(name = OpenApiConfig.BEARER_AUTH))
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "Agent updated", useReturnTypeSchema = true),
+            @ApiResponse(responseCode = "400", description = "Invalid agent ID, configuration or settings",
+                    content = @Content(mediaType = "application/problem+json", schema = @Schema(implementation = ProblemDetail.class))),
+            @ApiResponse(responseCode = "401", description = "Authentication required", content = @Content),
+            @ApiResponse(responseCode = "403", description = "Enabled tenant administrator of an active tenant required", content = @Content),
+            @ApiResponse(responseCode = "404", description = "Agent not found in the tenant or already deleted", content = @Content)
+    })
+    public ResponseEntity<AgentResponse> updateAgent(
+            @Parameter(description = "Unique identifier of the agent") @PathVariable UUID agentId,
+            @Valid @RequestBody CreateAgentRequest request,
+            @Parameter(hidden = true) Authentication authentication
+    ) {
+        return ResponseEntity.ok(agentService.updateAgent(agentId, request, authentication));
+    }
+
+    @DeleteMapping("/{agentId}")
+    @PreAuthorize("hasRole('TENANT_ADMIN')")
+    @Operation(summary = "Soft delete an agent",
+            description = "Requires an enabled tenant administrator of an active tenant. Retains the agent record and excludes it from normal listings.",
+            security = @SecurityRequirement(name = OpenApiConfig.BEARER_AUTH))
+    @ApiResponses({
+            @ApiResponse(responseCode = "204", description = "Agent soft deleted", content = @Content),
+            @ApiResponse(responseCode = "400", description = "Invalid agent ID",
+                    content = @Content(mediaType = "application/problem+json", schema = @Schema(implementation = ProblemDetail.class))),
+            @ApiResponse(responseCode = "401", description = "Authentication required", content = @Content),
+            @ApiResponse(responseCode = "403", description = "Enabled tenant administrator of an active tenant required", content = @Content),
+            @ApiResponse(responseCode = "404", description = "Agent not found in the tenant or already deleted", content = @Content)
+    })
+    public ResponseEntity<Void> deleteAgent(
+            @Parameter(description = "Unique identifier of the agent") @PathVariable UUID agentId,
+            @Parameter(hidden = true) Authentication authentication
+    ) {
+        agentService.deleteAgent(agentId, authentication);
+        return ResponseEntity.noContent().build();
     }
 
     @GetMapping
