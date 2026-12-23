@@ -4,6 +4,7 @@ import com.calling.agent_server.tenant.enums.ReviewStatus;
 import com.calling.agent_server.tenant.enums.TenantStatus;
 import jakarta.persistence.*;
 import org.hibernate.annotations.CreationTimestamp;
+import org.hibernate.annotations.UpdateTimestamp;
 
 import java.time.Instant;
 import java.util.UUID;
@@ -28,13 +29,13 @@ public class Tenant {
 
     @Enumerated(EnumType.STRING)
     @Column(name = "review_status", nullable = false, length = 20)
-    private ReviewStatus reviewStatus = ReviewStatus.NOT_SUBMITTED;
+    private ReviewStatus reviewStatus = ReviewStatus.PENDING;
 
     @CreationTimestamp
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
-    @CreationTimestamp
+    @UpdateTimestamp
     @Column(name = "updated_at", nullable = false)
     private Instant updatedAt;
 

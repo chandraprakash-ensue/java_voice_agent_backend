@@ -4,8 +4,11 @@ import jakarta.servlet.DispatcherType;
 
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.Environment;
+import org.springframework.core.env.Profiles;
 import org.springframework.http.HttpMethod;
 import org.springframework.security.config.Customizer;
+import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
@@ -19,12 +22,14 @@ import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 import java.util.List;
 
 @Configuration
+@EnableMethodSecurity
 public class SecurityConfig {
 
     @Bean
     public SecurityFilterChain securityFilterChain(
             HttpSecurity http,
-            JwtAuthenticationConverter jwtAuthenticationConverter
+            JwtAuthenticationConverter jwtAuthenticationConverter,
+            Environment environment
 
     ) throws Exception {
 
@@ -43,7 +48,19 @@ public class SecurityConfig {
                         )
                 )
 
-                .authorizeHttpRequests(auth -> auth
+                .authorizeHttpRequests(auth -> {
+                    if (environment.acceptsProfiles(Profiles.of("dev"))) {
+                        auth.requestMatchers(
+                                HttpMethod.GET,
+                                "/swagger-ui.html",
+                                "/swagger-ui/**",
+                                "/v3/api-docs",
+                                "/v3/api-docs/**",
+                                "/v3/api-docs.yaml"
+                        ).permitAll();
+                    }
+
+                    auth
 
                         .dispatcherTypeMatchers(
                                 DispatcherType.ERROR
@@ -66,13 +83,33 @@ public class SecurityConfig {
                         ).hasRole("SUPER_ADMIN")
 
                         .requestMatchers(
+                                HttpMethod.POST,
+                                "/api/v1/agents"
+                        ).hasRole("TENANT_ADMIN")
+
+                        .requestMatchers(
+                                    HttpMethod.POST,
+                                    "/api/v1/agents"
+                        ).hasRole("TENANT_ADMIN")
+
+                        .requestMatchers(
+                                    HttpMethod.GET,
+                                    "/api/v1/agents"
+                        ).hasRole("TENANT_ADMIN")
+
+                        .requestMatchers(
+                                    HttpMethod.GET,
+                                    "/api/v1/admin/tenants/*/agents"
+                        ).hasRole("SUPER_ADMIN")
+
+                        .requestMatchers(
                                 HttpMethod.GET,
                                 "/actuator/health",
                                 "/actuator/prometheus"
                         ).permitAll()
 
-                        .anyRequest().denyAll()
-                )
+                        .anyRequest().denyAll();
+                })
 
                 .oauth2ResourceServer(oauth2 ->
                         oauth2.jwt(jwt -> jwt.jwtAuthenticationConverter(jwtAuthenticationConverter))

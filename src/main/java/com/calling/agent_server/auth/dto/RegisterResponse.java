@@ -15,4 +15,8 @@ public record RegisterResponse(
         TenantStatus tenantStatus,
         ReviewStatus reviewStatus
 ) {
+    @Override
+    public String toString() {
+        return "RegisterResponse[redacted]";
+    }
 }

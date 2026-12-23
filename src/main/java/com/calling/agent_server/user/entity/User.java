@@ -1,6 +1,7 @@
 package com.calling.agent_server.user.entity;
 
 import com.calling.agent_server.tenant.entity.Tenant;
+import com.calling.agent_server.user.EmailNormalizer;
 import com.calling.agent_server.user.enums.Role;
 
 import jakarta.persistence.*;
@@ -66,7 +67,7 @@ public class User {
         User user = new User();
 
         user.fullName = fullName;
-        user.email = email;
+        user.email = EmailNormalizer.normalize(email);
         user.passwordHash = passwordHash;
         user.role = Role.SUPER_ADMIN;
         user.tenant = null;
@@ -83,7 +84,7 @@ public class User {
     ) {
         this.tenant = Objects.requireNonNull(tenant);
         this.fullName = fullName;
-        this.email = email;
+        this.email = EmailNormalizer.normalize(email);
         this.passwordHash = passwordHash;
         this.phoneNumber = phoneNumber;
         this.role = Role.TENANT_ADMIN;

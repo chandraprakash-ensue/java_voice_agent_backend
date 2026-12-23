@@ -11,12 +11,13 @@ import com.calling.agent_server.tenant.repository.TenantRepository;
 import com.calling.agent_server.user.entity.User;
 import com.calling.agent_server.user.enums.Role;
 import com.calling.agent_server.user.repository.UserRepository;
+import org.hibernate.exception.ConstraintViolationException;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.util.Locale;
 import java.util.UUID;
 
 @Service
@@ -46,9 +47,7 @@ public class AuthService {
 
     @Transactional
     public RegisterResponse register(RegisterRequest request){
-        String email = request.email()
-                .trim()
-                .toLowerCase(Locale.ROOT);
+        String email = request.email();
 
         if(userRepository.existsByEmailIgnoreCase(email)){
             throw new EmailAlreadyExistsException("Email already exists");
@@ -67,12 +66,20 @@ public class AuthService {
         User user = new User(
                 tenant,
                 request.fullName().trim(),
-                request.email(),
+                email,
                 passwordHash,
                 request.phoneNumber()
         );
 
-        user = userRepository.save(user);
+        try {
+            user = userRepository.saveAndFlush(user);
+        } catch (DataIntegrityViolationException exception) {
+            if (exception.getCause() instanceof ConstraintViolationException violation
+                    && "users_email_unique".equals(violation.getConstraintName())) {
+                throw new EmailAlreadyExistsException("Email already exists");
+            }
+            throw exception;
+        }
 
         return new RegisterResponse(
                 user.getId(),
@@ -88,7 +95,7 @@ public class AuthService {
 
     @Transactional(readOnly = true)
     public LoginResponse login(LoginRequest request){
-        String email = request.email().trim().toLowerCase(Locale.ROOT);
+        String email = request.email();
 
         User user = userRepository
                 .findByEmailIgnoreCase(email)

@@ -1,6 +1,7 @@
 package com.calling.agent_server.bootstrap;
 
 import com.calling.agent_server.user.entity.User;
+import com.calling.agent_server.user.EmailNormalizer;
 import com.calling.agent_server.user.enums.Role;
 import com.calling.agent_server.user.repository.UserRepository;
 
@@ -13,8 +14,6 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
-
-import java.util.Locale;
 
 @Component
 @Profile("bootstrap-admin")
@@ -46,7 +45,7 @@ public class SuperAdminBootstrap implements ApplicationRunner {
     public void run(ApplicationArguments args) {
 
         String normalizedEmail =
-                email.trim().toLowerCase(Locale.ROOT);
+                EmailNormalizer.normalize(email);
 
         if (normalizedEmail.isBlank()
                 || normalizedEmail.length() > 254) {

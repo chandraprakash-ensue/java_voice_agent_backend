@@ -1,0 +1,84 @@
+package com.calling.agent_server.config;
+
+import com.calling.agent_server.support.PostgresIntegrationTest;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.web.servlet.MockMvc;
+
+import static org.hamcrest.Matchers.aMapWithSize;
+import static org.hamcrest.Matchers.containsInAnyOrder;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+@SpringBootTest
+@AutoConfigureMockMvc
+@ActiveProfiles("dev")
+class OpenApiDevelopmentIntegrationTest extends PostgresIntegrationTest {
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    @Test
+    void documentsAllApplicationApisWithTheirSchemasAndSecurity() throws Exception {
+        mockMvc.perform(get("/v3/api-docs"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.paths", aMapWithSize(6)))
+                .andExpect(jsonPath("$.components.securitySchemes.bearerAuth.type").value("http"))
+                .andExpect(jsonPath("$.components.securitySchemes.bearerAuth.scheme").value("bearer"))
+                .andExpect(jsonPath("$.components.securitySchemes.bearerAuth.bearerFormat").value("JWT"))
+                .andExpect(jsonPath("$.paths['/api/v1/auth/register'].post.security").doesNotExist())
+                .andExpect(jsonPath("$.paths['/api/v1/auth/register'].post.requestBody.content['application/json'].schema['$ref']")
+                        .value("#/components/schemas/RegisterRequest"))
+                .andExpect(jsonPath("$.paths['/api/v1/auth/register'].post.responses['201'].content['application/json'].schema['$ref']")
+                        .value("#/components/schemas/RegisterResponse"))
+                .andExpect(jsonPath("$.paths['/api/v1/auth/register'].post.responses['409']").exists())
+
+
+                .andExpect(
+                        jsonPath("$.paths['/api/v1/agents'].post").exists()
+                )
+                .andExpect(
+                        jsonPath("$.paths['/api/v1/agents'].post").exists()
+                )
+                .andExpect(
+                        jsonPath("$.paths['/api/v1/agents'].get").exists()
+                )
+                .andExpect(
+                        jsonPath(
+                                "$.paths['/api/v1/admin/tenants/{tenantId}/agents'].get"
+                        ).exists()
+                )
+                .andExpect(jsonPath("$.paths['/api/v1/auth/login'].post.security").doesNotExist())
+                .andExpect(jsonPath("$.paths['/api/v1/auth/login'].post.responses['200'].content['application/json'].schema['$ref']")
+                        .value("#/components/schemas/LoginResponse"))
+                .andExpect(jsonPath("$.paths['/api/v1/auth/me'].get.security[0].bearerAuth").isArray())
+                .andExpect(jsonPath("$.paths['/api/v1/auth/me'].get.parameters").doesNotExist())
+                .andExpect(jsonPath("$.paths['/api/v1/admin/tenants'].get.security[0].bearerAuth").isArray())
+                .andExpect(jsonPath("$.paths['/api/v1/admin/tenants'].get.parameters[*].name",
+                        containsInAnyOrder("page", "size", "search", "status", "reviewStatus")))
+                .andExpect(jsonPath("$.paths['/api/v1/admin/tenants'].get.responses['200'].content['application/json'].schema['$ref']").exists())
+                .andExpect(jsonPath("$.components.schemas.SuperAdminTenantResponse.properties.members").exists())
+                .andExpect(jsonPath("$.components.schemas.RegisterRequest.properties.password.minLength").value(8));
+    }
+
+    @Test
+    void swaggerUiIsAccessibleButApiAuthorizationStillApplies() throws Exception {
+        mockMvc.perform(get("/swagger-ui.html")).andExpect(status().is3xxRedirection());
+        mockMvc.perform(get("/swagger-ui/index.html")).andExpect(status().isOk());
+        mockMvc.perform(get("/swagger-ui/swagger-ui-bundle.js")).andExpect(status().isOk());
+        mockMvc.perform(get("/v3/api-docs/swagger-config")).andExpect(status().isOk());
+        mockMvc.perform(get("/v3/api-docs.yaml")).andExpect(status().isOk());
+
+        mockMvc.perform(get("/api/v1/auth/me")).andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/api/v1/admin/tenants")).andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/api/v1/admin/tenants").with(jwt()
+                        .authorities(new SimpleGrantedAuthority("ROLE_TENANT_ADMIN"))))
+                .andExpect(status().isForbidden());
+    }
+}

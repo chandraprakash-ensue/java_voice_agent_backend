@@ -1,5 +1,6 @@
 package com.calling.agent_server.auth.dto;
 
+import com.calling.agent_server.user.EmailNormalizer;
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Pattern;
@@ -35,6 +36,10 @@ public record RegisterRequest(
         String businessUseCase
 
 ) {
+    public RegisterRequest {
+        email = EmailNormalizer.normalize(email);
+    }
+
     @Override // we override so that automatically generated version doesn't include password
     public String toString() {
         return "RegisterRequest[redacted]";
