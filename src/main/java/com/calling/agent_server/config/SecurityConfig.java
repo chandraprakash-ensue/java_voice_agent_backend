@@ -1,7 +1,9 @@
 package com.calling.agent_server.config;
 
+import com.calling.agent_server.auth.controller.AuthController;
 import jakarta.servlet.DispatcherType;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.annotation.Order;
@@ -71,7 +73,9 @@ public class SecurityConfig {
                         .requestMatchers(
                                 HttpMethod.POST,
                                 "/api/v1/auth/register",
-                                "/api/v1/auth/login"
+                                "/api/v1/auth/login",
+                                "/api/v1/auth/refresh",
+                                "/api/v1/auth/logout"
                         ).permitAll()
 
                         .requestMatchers(
@@ -140,7 +144,8 @@ public class SecurityConfig {
     }
 
     @Bean
-    public UrlBasedCorsConfigurationSource corsConfigurationSource() {
+    public UrlBasedCorsConfigurationSource corsConfigurationSource(
+            @Value("${app.auth.allowed-origins:http://localhost:5173}") List<String> authOrigins) {
 
         CorsConfiguration config = new CorsConfiguration();
 
@@ -161,6 +166,16 @@ public class SecurityConfig {
         UrlBasedCorsConfigurationSource source =
                 new UrlBasedCorsConfigurationSource();
 
+        // The cookie endpoints accept only explicit browser origins. Bearer API CORS stays unchanged.
+        CorsConfiguration sessions = new CorsConfiguration();
+        sessions.setAllowedOrigins(authOrigins);
+        sessions.setAllowedMethods(List.of("POST", "OPTIONS"));
+        sessions.setAllowedHeaders(List.of("Content-Type", "Authorization", AuthController.CSRF_HEADER));
+        sessions.setAllowCredentials(true);
+        sessions.validateAllowCredentials();
+        for (String path : List.of("login", "refresh", "logout")) {
+            source.registerCorsConfiguration("/api/v1/auth/" + path, sessions);
+        }
         source.registerCorsConfiguration("/api/**", config);
 
         return source;
