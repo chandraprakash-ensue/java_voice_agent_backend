@@ -12,10 +12,54 @@ import org.springframework.data.repository.query.Param;
 
 import java.time.Instant;
 import java.util.Collection;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
 public interface CallLogRepository extends JpaRepository<CallLog, UUID> {
+    @Query(value = "SELECT status FROM voice_agent_platform.tenants WHERE id = :tenantId FOR UPDATE", nativeQuery = true)
+    String lockTenantStatus(UUID tenantId);
+
+    @Query(value = """
+            SELECT * FROM voice_agent_platform.call_logs
+            WHERE tenant_id = :tenantId AND direction = 'OUTBOUND'
+            AND jsonb_extract_path_text(metadata, 'outboundIdempotencyKey') = :key
+            """, nativeQuery = true)
+    Optional<CallLog> findOutboundByKey(UUID tenantId, String key);
+
+    interface PendingOutbound {
+        UUID getId();
+        UUID getTenantId();
+        UUID getAgentId();
+        String getWorkerId();
+        String getFromNumber();
+        String getToNumber();
+        String getCustomerName();
+        String getCompanyName();
+    }
+
+    @Query(value = """
+            SELECT id, tenant_id AS "tenantId", agent_id AS "agentId",
+                   metadata ->> 'outboundWorkerId' AS "workerId", from_number AS "fromNumber",
+                   to_number AS "toNumber", customer_name AS "customerName", company_name AS "companyName"
+            FROM voice_agent_platform.call_logs
+            WHERE direction = 'OUTBOUND' AND deleted_at IS NULL
+            AND metadata ->> 'outboundDispatchPending' = 'true'
+            ORDER BY created_at, id LIMIT 20
+            """, nativeQuery = true)
+    List<PendingOutbound> findPendingOutbound();
+
+    @Modifying
+    @org.springframework.transaction.annotation.Transactional
+    @Query(value = """
+            UPDATE voice_agent_platform.call_logs
+            SET metadata = jsonb_set(metadata, '{outboundDispatchPending}', 'false')
+            WHERE id = :id AND direction = 'OUTBOUND'
+            """, nativeQuery = true)
+    void acknowledgeOutbound(UUID id);
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    Optional<CallLog> findLockedByIdAndTenant_IdAndDeletedAtIsNull(UUID callId, UUID tenantId);
+
 
     Page<CallLog> findAllByTenant_IdAndDeletedAtIsNull(UUID tenantId, Pageable pageable);
 

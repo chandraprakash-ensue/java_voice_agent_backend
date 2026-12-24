@@ -10,6 +10,8 @@ import java.util.List;
 import java.util.UUID;
 
 public interface CallTurnRepository extends JpaRepository<CallTurn, UUID> {
+    org.springframework.data.domain.Page<CallTurn> findByCallLog_IdOrderByTurnIndexAsc(UUID callId, org.springframework.data.domain.Pageable page);
+
     Optional<CallTurn> findByCallLog_IdAndTurnIndex(UUID callId, int turnIndex);
 
     interface Metrics {

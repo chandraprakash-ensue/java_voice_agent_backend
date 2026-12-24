@@ -5,18 +5,20 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpMethod;
+import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.web.SecurityFilterChain;
 
 @Configuration(proxyBeanMethods = false)
-@EnableConfigurationProperties(InternalWorkerProperties.class)
+@EnableScheduling
+@EnableConfigurationProperties({InternalWorkerProperties.class, OutboundProperties.class})
 public class InternalWorkerSecurityConfig {
 
     @Bean
-    InternalWorkerRegistry internalWorkerRegistry(InternalWorkerProperties properties) {
-        return new InternalWorkerRegistry(properties);
+    InternalWorkerRegistry internalWorkerRegistry(InternalWorkerProperties properties, OutboundProperties outbound) {
+        return new InternalWorkerRegistry(properties, outbound);
     }
 
     @Bean

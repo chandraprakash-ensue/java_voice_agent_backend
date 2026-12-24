@@ -37,7 +37,9 @@ public class InternalCallService {
     private final InternalWorkerRegistry workerRegistry;
     private final WorkerCallAccess access;
     private final CallStorage storage;
-    private static final Set<String> RESERVED = Set.of("twilioAccountSid", "providerSequence", "tenantId", "agentId", "callId", "callSid");
+    private static final String UNCONFIRMED_DISPATCH = "TWILIO_DISPATCH_UNCONFIRMED";
+    private static final Set<String> RESERVED = Set.of("twilioAccountSid", "providerSequence", "tenantId", "agentId",
+            "callId", "callSid", "outboundIdempotencyKey", "outboundWorkerId", "outboundDispatchPending");
 
     public InternalCallService(CallLogRepository callLogRepository, AgentRepository agentRepository,
                                InternalWorkerRegistry workerRegistry, WorkerCallAccess access, CallStorage storage) {
@@ -81,7 +83,7 @@ public class InternalCallService {
         String workerId = workerId();
         CallLog call = callLogRepository.findByCallSidAndAgent_IdInAndDeletedAtIsNull(
                         callSid, workerRegistry.authorizedAgentIds(workerId))
-                .filter(candidate -> workerRegistry.hasAccess(workerId, candidate.getTenant().getId(), candidate.getAgent().getId()))
+                .filter(candidate -> access.permits(workerId, candidate))
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Call not found"));
         return toIdentity(call);
     }
@@ -100,6 +102,10 @@ public class InternalCallService {
                 throw new ResponseStatusException(HttpStatus.CONFLICT, "CallSid already assigned");
             }
             call.setCallSid(request.callSid());
+        }
+        if (call.getDirection() == CallDirection.OUTBOUND && call.getCallSid() != null
+                && UNCONFIRMED_DISPATCH.equals(call.getFailureReason())) {
+            call.setFailureReason(null);
         }
         if (!stale(call, request)) {
             applyUpdate(call, request);
@@ -146,7 +152,10 @@ public class InternalCallService {
         if (request.status() != null) call.setStatus(request.status());
         if (request.durationSeconds() != null) call.setDurationSeconds(request.durationSeconds());
         if (request.outcome() != null) call.setOutcome(request.outcome());
-        if (request.failureReason() != null) call.setFailureReason(request.failureReason());
+        if (request.failureReason() != null && !(call.getDirection() == CallDirection.OUTBOUND
+                && call.getCallSid() != null && UNCONFIRMED_DISPATCH.equals(request.failureReason()))) {
+            call.setFailureReason(request.failureReason());
+        }
 
         ObjectNode metadata = (ObjectNode) call.getMetadata().deepCopy();
         if (request.metadata() != null) {

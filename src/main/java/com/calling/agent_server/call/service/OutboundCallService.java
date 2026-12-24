@@ -1,0 +1,105 @@
+package com.calling.agent_server.call.service;
+
+import com.calling.agent_server.agent.enums.AgentStatus;
+import com.calling.agent_server.agent.repository.AgentRepository;
+import com.calling.agent_server.call.dto.InitiateCallRequest;
+import com.calling.agent_server.call.dto.InternalCallIdentityResponse;
+import com.calling.agent_server.call.entity.CallLog;
+import com.calling.agent_server.call.enums.CallDirection;
+import com.calling.agent_server.call.repository.CallLogRepository;
+import com.calling.agent_server.config.InternalWorkerRegistry;
+import com.calling.agent_server.tenant.enums.TenantStatus;
+import com.calling.agent_server.user.enums.Role;
+import com.calling.agent_server.user.repository.UserRepository;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
+import tools.jackson.databind.node.JsonNodeFactory;
+
+import java.util.Objects;
+import java.util.UUID;
+
+@Service
+public class OutboundCallService {
+    private final UserRepository users;
+    private final AgentRepository agents;
+    private final CallLogRepository calls;
+    private final InternalWorkerRegistry workers;
+    private final String dispatchToken;
+
+    public OutboundCallService(UserRepository users, AgentRepository agents, CallLogRepository calls,
+                               InternalWorkerRegistry workers, @Value("${JAVA_DISPATCH_TOKEN:}") String dispatchToken) {
+        this.users = users;
+        this.agents = agents;
+        this.calls = calls;
+        this.workers = workers;
+        this.dispatchToken = dispatchToken;
+    }
+
+    @Transactional
+    @PreAuthorize("hasRole('TENANT_ADMIN')")
+    public InternalCallIdentityResponse initiate(String key, InitiateCallRequest request) {
+        if (key == null || !key.matches("[A-Za-z0-9._-]{1,128}")) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Supply a valid Idempotency-Key");
+        }
+
+        var auth = SecurityContextHolder.getContext().getAuthentication();
+        var user = users.findById(UUID.fromString(auth.getName()))
+                .filter(candidate -> candidate.isEnabled() && candidate.getRole() == Role.TENANT_ADMIN)
+                .orElseThrow(() -> new AccessDeniedException("Account unavailable"));
+        if (user.getTenant() == null) {
+            throw new AccessDeniedException("Tenant unavailable");
+        }
+        UUID tenantId = user.getTenant().getId();
+        // Lock before checking the key. Every request in the tenant uses the same lock, even across agents.
+        if (!TenantStatus.ACTIVE.name().equals(calls.lockTenantStatus(tenantId))) {
+            throw new AccessDeniedException("Inactive tenant");
+        }
+        String customer = optionalName(request.customerName());
+        String company = optionalName(request.companyName());
+        var existing = calls.findOutboundByKey(tenantId, key);
+        if (existing.isPresent()) {
+            CallLog call = existing.get();
+            if (call.getDeletedAt() != null || !call.getAgent().getId().equals(request.agentId())
+                    || !call.getToNumber().equals(request.toNumber()) || !Objects.equals(call.getCustomerName(), customer)
+                    || !Objects.equals(call.getCompanyName(), company)) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "Idempotency-Key already used");
+            }
+            return identity(call);
+        }
+
+        var agent = agents.findByIdAndTenant_IdAndDeletedAtIsNull(request.agentId(), tenantId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Agent unavailable"));
+        if (agent.getStatus() != AgentStatus.PUBLISHED) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Agent must be published");
+        }
+        var route = workers.outboundRoute(tenantId, request.agentId())
+                .filter(ignored -> dispatchToken.length() >= 32)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Outbound routing unavailable"));
+
+        var call = new CallLog(agent, CallDirection.OUTBOUND);
+        call.setFromNumber(route.callerNumber());
+        call.setToNumber(request.toNumber());
+        call.setCustomerName(customer);
+        call.setCompanyName(company);
+        call.setMetadata(JsonNodeFactory.instance.objectNode()
+                .put("outboundIdempotencyKey", key)
+                .put("outboundWorkerId", route.workerId())
+                .put("outboundDispatchPending", true));
+        return identity(calls.saveAndFlush(call));
+    }
+
+    private String optionalName(String value) {
+        return value == null || value.isBlank() ? null : value.strip();
+    }
+
+    private InternalCallIdentityResponse identity(CallLog call) {
+        return new InternalCallIdentityResponse(call.getId(), call.getTenant().getId(), call.getAgent().getId(),
+                call.getCallSid(), call.getStatus());
+    }
+}

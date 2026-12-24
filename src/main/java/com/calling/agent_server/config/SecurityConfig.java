@@ -125,6 +125,10 @@ public class SecurityConfig {
                                 "/actuator/prometheus"
                         ).permitAll()
 
+                        .requestMatchers(HttpMethod.GET, "/api/v1/calls", "/api/v1/calls/**").hasRole("TENANT_ADMIN")
+                        .requestMatchers(HttpMethod.POST, "/api/v1/calls").hasRole("TENANT_ADMIN")
+                        .requestMatchers(HttpMethod.DELETE, "/api/v1/calls/*", "/api/v1/calls/*/recordings/*").hasRole("TENANT_ADMIN")
+                        .requestMatchers(HttpMethod.GET, "/api/v1/admin/tenants/*/calls", "/api/v1/admin/tenants/*/calls/**").hasRole("SUPER_ADMIN")
                         .anyRequest().denyAll();
                 })
 
@@ -149,7 +153,7 @@ public class SecurityConfig {
         );
 
         config.setAllowedHeaders(
-                List.of("Authorization", "Content-Type")
+                List.of("Authorization", "Content-Type", "Idempotency-Key")
         );
 
         config.setAllowCredentials(false);

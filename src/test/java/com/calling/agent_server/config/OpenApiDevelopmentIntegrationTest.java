@@ -90,6 +90,8 @@ class OpenApiDevelopmentIntegrationTest extends PostgresIntegrationTest {
                 .andExpect(jsonPath("$.paths['/api/v1/internal/calls/{callId}/turns/{turnIndex}'].put.security[0].workerAuth").isArray())
                 .andExpect(jsonPath("$.paths['/api/v1/internal/calls/{callId}/transcript-lines/{seq}'].put.security[0].workerAuth").isArray())
                 .andExpect(jsonPath("$.paths['/api/v1/internal/calls/{callId}/recordings/{recordingSid}'].put.security[0].workerAuth").isArray())
+                .andExpect(jsonPath("$.paths['/api/v1/calls'].get.security[0].bearerAuth").isArray())
+                .andExpect(jsonPath("$.paths['/api/v1/admin/tenants/{tenantId}/calls/summary'].get").exists())
                 .andExpect(jsonPath("$.components.schemas.SuperAdminTenantResponse.properties.members").exists())
                 .andExpect(jsonPath("$.components.schemas.RegisterRequest.properties.password.minLength").value(8));
     }

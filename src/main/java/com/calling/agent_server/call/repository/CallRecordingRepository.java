@@ -8,6 +8,9 @@ import java.util.Optional;
 import java.util.UUID;
 
 public interface CallRecordingRepository extends JpaRepository<CallRecording, UUID> {
+    org.springframework.data.domain.Page<CallRecording> findByCallLog_Tenant_IdAndCallLog_DeletedAtIsNullAndDeletedAtIsNull(UUID tenantId, org.springframework.data.domain.Pageable page);
+    org.springframework.data.domain.Page<CallRecording> findByCallLog_IdAndDeletedAtIsNull(UUID callId, org.springframework.data.domain.Pageable page);
+
     Optional<CallRecording> findByRecordingSid(String recordingSid);
 
 
