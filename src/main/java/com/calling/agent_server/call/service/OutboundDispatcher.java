@@ -59,6 +59,9 @@ public class OutboundDispatcher {
                 continue;
             }
             body.put("runtime", json.readTree(call.getRuntime()));
+            if (call.getMaxDurationSeconds() != null) {
+                body.put("maxDurationSeconds", call.getMaxDurationSeconds());
+            }
 
             URI url = route.get().workerUrl().resolve("/dialout");
             try {

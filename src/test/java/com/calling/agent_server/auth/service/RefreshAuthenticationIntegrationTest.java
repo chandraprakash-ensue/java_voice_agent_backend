@@ -10,7 +10,12 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.HttpHeaders;
-import org.springframework.jdbc.core.JdbcTemplate;
+import com.calling.agent_server.auth.repository.AuthSessionRepository;
+import com.calling.agent_server.auth.repository.RefreshTokenRepository;
+import com.calling.agent_server.tenant.enums.TenantStatus;
+import com.calling.agent_server.tenant.repository.TenantRepository;
+import jakarta.persistence.EntityManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.test.web.servlet.MockMvc;
@@ -47,7 +52,11 @@ class RefreshAuthenticationIntegrationTest extends PostgresIntegrationTest {
     private UUID tenantId;
 
     @Autowired private MockMvc mvc;
-    @Autowired private JdbcTemplate jdbc;
+    @Autowired private AuthSessionRepository sessions;
+    @Autowired private RefreshTokenRepository tokens;
+    @Autowired private TenantRepository tenants;
+    @Autowired private EntityManager entityManager;
+    @Autowired private TransactionTemplate transaction;
     @Autowired private JwtDecoder jwtDecoder;
     @Autowired private AuthService auth;
     @Autowired private UserRepository users;
@@ -56,10 +65,10 @@ class RefreshAuthenticationIntegrationTest extends PostgresIntegrationTest {
     @AfterEach
     void cleanFixture() {
         if (userId != null) {
-            jdbc.update("delete from voice_agent_platform.users where id = ?", userId);
+            users.deleteById(userId);
         }
         if (tenantId != null) {
-            jdbc.update("delete from voice_agent_platform.tenants where id = ?", tenantId);
+            tenants.deleteById(tenantId);
         }
     }
 
@@ -77,23 +86,15 @@ class RefreshAuthenticationIntegrationTest extends PostgresIntegrationTest {
         var jwt = jwtDecoder.decode(access(signedIn));
         assertThat(Duration.between(jwt.getIssuedAt(), jwt.getExpiresAt())).isEqualTo(Duration.ofMinutes(15));
         String hash = hash(raw);
-        UUID session = jdbc.queryForObject("select session_id from voice_agent_platform.refresh_tokens where token_hash=?",
-                UUID.class, hash);
-        assertThat(session).isNotNull();
-        jdbc.update("""
-                update voice_agent_platform.auth_sessions
-                set created_at = created_at - interval '1 day', expires_at = expires_at - interval '1 day'
-                where id=?
-                """, session);
+        UUID session = tokens.findSessionIdByHash(hash).orElseThrow();
+        ageSession(session, 1);
         MvcResult rotated = mvc.perform(sessionPost("/refresh", raw)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.expiresIn").value(900)).andReturn();
         String replacement = cookie(rotated);
         assertThat(replacement.equals(raw)).isFalse();
         assertThat(access(rotated).equals(access(signedIn))).isFalse();
-        assertThat(jdbc.queryForObject("select used_at is not null from voice_agent_platform.refresh_tokens where token_hash=?",
-                Boolean.class, hash)).isTrue();
-        assertThat(jdbc.queryForObject("select session_id from voice_agent_platform.refresh_tokens where token_hash=?",
-                UUID.class, hash(replacement))).isEqualTo(session);
+        assertThat(tokens.findByTokenHash(hash).orElseThrow().isUsed()).isTrue();
+        assertThat(tokens.findSessionIdByHash(hash(replacement))).contains(session);
         String rotationHeader = rotated.getResponse().getHeader(HttpHeaders.SET_COOKIE);
         long age = Long.parseLong(rotationHeader.split("Max-Age=")[1].split(";")[0]);
         assertThat(age).isBetween(518350L, 518400L);
@@ -149,11 +150,7 @@ class RefreshAuthenticationIntegrationTest extends PostgresIntegrationTest {
     void expiredUnknownAndMissingTokensReturnUnauthorized() throws Exception {
         createTenantAdmin();
         String raw = cookie(login());
-        jdbc.update("""
-                update voice_agent_platform.auth_sessions
-                set created_at=now()-interval '8 days', expires_at=now()-interval '1 day'
-                where user_id=?
-                """, userId);
+        ageSession(tokens.findSessionIdByHash(hash(raw)).orElseThrow(), 8);
         mvc.perform(sessionPost("/refresh", raw)).andExpect(status().isUnauthorized());
         mvc.perform(sessionPost("/refresh", "x".repeat(43))).andExpect(status().isUnauthorized());
         mvc.perform(sessionPost("/refresh", null)).andExpect(status().isUnauthorized());
@@ -177,13 +174,15 @@ class RefreshAuthenticationIntegrationTest extends PostgresIntegrationTest {
     void refreshRevalidatesUserAndTenant() throws Exception {
         createTenantAdmin();
         String disabled = cookie(login());
-        jdbc.update("update voice_agent_platform.users set enabled=false where id=?", userId);
+        setEnabled(false);
         mvc.perform(sessionPost("/refresh", disabled)).andExpect(status().isUnauthorized());
         assertThat(revoked(disabled)).isTrue();
-        jdbc.update("update voice_agent_platform.users set enabled=true where id=?", userId);
+        setEnabled(true);
 
         String suspended = cookie(login());
-        jdbc.update("update voice_agent_platform.tenants set status='SUSPENDED' where id=?", tenantId);
+        transaction.executeWithoutResult(status -> entityManager.createQuery(
+                "update Tenant t set t.status = :status where t.id = :id")
+                .setParameter("status", TenantStatus.SUSPENDED).setParameter("id", tenantId).executeUpdate());
         mvc.perform(sessionPost("/refresh", suspended)).andExpect(status().isUnauthorized());
         assertThat(revoked(suspended)).isTrue();
     }
@@ -225,11 +224,23 @@ class RefreshAuthenticationIntegrationTest extends PostgresIntegrationTest {
         tenantId = registered.tenantId();
     }
 
+    private void ageSession(UUID id, int days) {
+        var expires = sessions.findById(id).orElseThrow().getExpiresAt().minus(Duration.ofDays(days));
+        transaction.executeWithoutResult(status -> entityManager.createQuery("""
+                update AuthSession s set s.createdAt = :created, s.expiresAt = :expires where s.id = :id
+                """).setParameter("created", expires.minus(Duration.ofDays(7)))
+                .setParameter("expires", expires).setParameter("id", id).executeUpdate());
+    }
+
+    private void setEnabled(boolean enabled) {
+        transaction.executeWithoutResult(status -> entityManager.createQuery(
+                "update User u set u.enabled = :enabled where u.id = :id")
+                .setParameter("enabled", enabled).setParameter("id", userId).executeUpdate());
+    }
+
     private boolean revoked(String raw) throws Exception {
-        return Boolean.TRUE.equals(jdbc.queryForObject("""
-                select s.revoked_at is not null from voice_agent_platform.auth_sessions s
-                join voice_agent_platform.refresh_tokens t on t.session_id=s.id where t.token_hash=?
-                """, Boolean.class, hash(raw)));
+        UUID session = tokens.findSessionIdByHash(hash(raw)).orElseThrow();
+        return !sessions.findById(session).orElseThrow().isActiveAt(java.time.Instant.now());
     }
 
     private MvcResult login() throws Exception {

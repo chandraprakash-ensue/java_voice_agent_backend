@@ -10,8 +10,10 @@ import com.calling.agent_server.call.repository.CallLogRepository;
 import com.calling.agent_server.agent.service.AgentProvisioner;
 import tools.jackson.databind.json.JsonMapper;
 import com.calling.agent_server.tenant.enums.TenantStatus;
+import com.calling.agent_server.tenant.repository.TenantRepository;
 import com.calling.agent_server.user.enums.Role;
 import com.calling.agent_server.user.repository.UserRepository;
+import com.calling.agent_server.wallet.service.WalletService;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -28,17 +30,21 @@ import java.util.UUID;
 @Service
 public class OutboundCallService {
     private final UserRepository users;
+    private final TenantRepository tenants;
     private final AgentRepository agents;
     private final CallLogRepository calls;
     private final AgentProvisioner provisioner;
+    private final WalletService wallet;
     private final JsonMapper json = JsonMapper.builder().build();
 
-    public OutboundCallService(UserRepository users, AgentRepository agents, CallLogRepository calls,
-                               AgentProvisioner provisioner) {
+    public OutboundCallService(UserRepository users, TenantRepository tenants, AgentRepository agents, CallLogRepository calls,
+                               AgentProvisioner provisioner, WalletService wallet) {
         this.users = users;
+        this.tenants = tenants;
         this.agents = agents;
         this.calls = calls;
         this.provisioner = provisioner;
+        this.wallet = wallet;
     }
 
     @Transactional
@@ -57,7 +63,7 @@ public class OutboundCallService {
         }
         UUID tenantId = user.getTenant().getId();
         // Lock before checking the key. Every request in the tenant uses the same lock, even across agents.
-        if (!TenantStatus.ACTIVE.name().equals(calls.lockTenantStatus(tenantId))) {
+        if (tenants.findByIdForUpdate(tenantId).filter(t -> t.getStatus() == TenantStatus.ACTIVE).isEmpty()) {
             throw new AccessDeniedException("Inactive tenant");
         }
         String customer = optionalName(request.customerName());
@@ -96,7 +102,9 @@ public class OutboundCallService {
                 .put("outboundWorkerId", route.workerId())
                 .put("outboundDispatchPending", true)
                 .set("outboundRuntime", runtime));
-        return identity(calls.saveAndFlush(call));
+        calls.saveAndFlush(call);
+        wallet.reserve(call);
+        return identity(call);
     }
 
     private String optionalName(String value) {

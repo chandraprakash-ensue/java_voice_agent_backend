@@ -20,6 +20,7 @@ import com.calling.agent_server.call.repository.CallLogRepository;
 import com.calling.agent_server.config.InternalWorkerProperties.InboundRoute;
 import com.calling.agent_server.config.InternalWorkerRegistry;
 import com.calling.agent_server.tenant.enums.TenantStatus;
+import com.calling.agent_server.wallet.service.WalletService;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -37,17 +38,20 @@ public class InternalCallService {
     private final InternalWorkerRegistry workerRegistry;
     private final WorkerCallAccess access;
     private final CallStorage storage;
+    private final WalletService wallet;
     private static final String UNCONFIRMED_DISPATCH = "TWILIO_DISPATCH_UNCONFIRMED";
     private static final Set<String> RESERVED = Set.of("twilioAccountSid", "providerSequence", "tenantId", "agentId",
             "callId", "callSid", "outboundIdempotencyKey", "outboundWorkerId", "outboundDispatchPending", "outboundRuntime");
 
     public InternalCallService(CallLogRepository callLogRepository, AgentRepository agentRepository,
-                               InternalWorkerRegistry workerRegistry, WorkerCallAccess access, CallStorage storage) {
+                               InternalWorkerRegistry workerRegistry, WorkerCallAccess access, CallStorage storage,
+                               WalletService wallet) {
         this.storage = storage;
         this.access = access;
         this.callLogRepository = callLogRepository;
         this.agentRepository = agentRepository;
         this.workerRegistry = workerRegistry;
+        this.wallet = wallet;
     }
 
     @Transactional
@@ -111,10 +115,12 @@ public class InternalCallService {
             applyUpdate(call, request);
         }
         try {
-            return UpdatedCallResponse.from(callLogRepository.saveAndFlush(call));
+            callLogRepository.saveAndFlush(call);
         } catch (DataIntegrityViolationException conflict) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "CallSid already assigned", conflict);
         }
+        wallet.settle(call);
+        return UpdatedCallResponse.from(call);
     }
 
     private boolean stale(CallLog call, UpdateCallRequest request) {

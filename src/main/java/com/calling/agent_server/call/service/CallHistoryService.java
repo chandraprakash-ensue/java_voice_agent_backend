@@ -10,6 +10,7 @@ import com.calling.agent_server.tenant.enums.TenantStatus;
 import com.calling.agent_server.tenant.repository.TenantRepository;
 import com.calling.agent_server.user.enums.Role;
 import com.calling.agent_server.user.repository.UserRepository;
+import com.calling.agent_server.wallet.service.WalletService;
 import org.springframework.data.domain.*;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.AccessDeniedException;
@@ -31,22 +32,22 @@ public class CallHistoryService {
     private final CallRecordingRepository recordings;
     private final CallTranscriptLineRepository lines;
     private final CallTurnRepository turns;
-    private final CallHistoryQueries queries;
     private final CallStorage storage;
     private final CallObjectStore objects;
+    private final WalletService wallet;
     public CallHistoryService(UserRepository users, TenantRepository tenants, CallLogRepository calls,
                               CallRecordingRepository recordings, CallTranscriptLineRepository lines,
-                              CallTurnRepository turns, CallHistoryQueries queries, CallStorage storage,
-                              CallObjectStore objects) {
+                              CallTurnRepository turns, CallStorage storage,
+                              CallObjectStore objects, WalletService wallet) {
         this.users = users;
         this.tenants = tenants;
         this.calls = calls;
         this.recordings = recordings;
         this.lines = lines;
         this.turns = turns;
-        this.queries = queries;
         this.storage = storage;
         this.objects = objects;
+        this.wallet = wallet;
     }
 
     private UUID scope(UUID tenant) {
@@ -81,15 +82,15 @@ public class CallHistoryService {
     }
 
     public PageResponse<Entry> list(UUID tenant, Filters filters, int page, int size) {
-        return PageResponse.from(queries.list(scope(tenant), filters, page(page, size)));
+        return PageResponse.from(calls.list(scope(tenant), filters, page(page, size)));
     }
 
     public Summary summary(UUID tenant, Filters filters) {
-        return queries.summary(scope(tenant), filters);
+        return calls.summary(scope(tenant), filters);
     }
 
     public Details detail(UUID tenant, UUID id) {
-        return new Details(queries.detail(scope(tenant), id), recordingPage(id, 0, 100).content());
+        return new Details(calls.detail(scope(tenant), id), recordingPage(id, 0, 100).content());
     }
 
     public PageResponse<TurnResponse> turns(UUID tenant, UUID id, int page, int size) {
@@ -165,7 +166,13 @@ public class CallHistoryService {
     @Transactional
     public void delete(UUID id, UUID recordingId) {
         var call = calls.findLockedByIdAndTenant_IdAndDeletedAtIsNull(id,scope(null)).orElseThrow(this::missing);
-        if (recordingId == null) call.markDeleted();
-        else recording(call,recordingId).markDeleted();
+        if (recordingId == null) {
+            if (wallet.hasOpenHold(id)) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "Call wallet hold is still open");
+            }
+            call.markDeleted();
+        } else {
+            recording(call, recordingId).markDeleted();
+        }
     }
 }

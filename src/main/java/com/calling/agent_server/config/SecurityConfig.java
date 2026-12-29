@@ -131,6 +131,11 @@ public class SecurityConfig {
 
                         .requestMatchers(HttpMethod.GET, "/api/v1/calls", "/api/v1/calls/**").hasRole("TENANT_ADMIN")
                         .requestMatchers(HttpMethod.POST, "/api/v1/calls").hasRole("TENANT_ADMIN")
+                        .requestMatchers(HttpMethod.GET, "/api/v1/wallet", "/api/v1/wallet/transactions").hasRole("TENANT_ADMIN")
+                        .requestMatchers(HttpMethod.POST, "/api/v1/admin/tenants/*/wallet/credits").hasRole("SUPER_ADMIN")
+                        .requestMatchers(HttpMethod.GET, "/api/v1/admin/wallet/settings", "/api/v1/admin/tenants/*/wallet/pricing").hasRole("SUPER_ADMIN")
+                        .requestMatchers(HttpMethod.PUT, "/api/v1/admin/wallet/settings", "/api/v1/admin/tenants/*/wallet/pricing").hasRole("SUPER_ADMIN")
+                        .requestMatchers(HttpMethod.DELETE, "/api/v1/admin/tenants/*/wallet/pricing").hasRole("SUPER_ADMIN")
                         .requestMatchers(HttpMethod.DELETE, "/api/v1/calls/*", "/api/v1/calls/*/recordings/*").hasRole("TENANT_ADMIN")
                         .requestMatchers(HttpMethod.GET, "/api/v1/admin/tenants/*/calls", "/api/v1/admin/tenants/*/calls/**").hasRole("SUPER_ADMIN")
                         .anyRequest().denyAll();

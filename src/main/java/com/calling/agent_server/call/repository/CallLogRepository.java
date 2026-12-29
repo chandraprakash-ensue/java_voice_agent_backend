@@ -1,6 +1,8 @@
 package com.calling.agent_server.call.repository;
 
 import com.calling.agent_server.call.entity.CallLog;
+import com.calling.agent_server.call.enums.CallDirection;
+import com.calling.agent_server.call.enums.CallStatus;
 import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.domain.Page;
@@ -16,15 +18,14 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
-public interface CallLogRepository extends JpaRepository<CallLog, UUID> {
-    @Query(value = """
-            SELECT EXISTS (SELECT 1 FROM voice_agent_platform.call_logs
-            WHERE agent_id = :agentId AND direction = 'OUTBOUND' AND deleted_at IS NULL
-            AND status IN ('QUEUED','IN_PROGRESS','RINGING','CONNECTED'))
-            """, nativeQuery = true)
-    boolean hasActiveOutbound(UUID agentId);
-    @Query(value = "SELECT status FROM voice_agent_platform.tenants WHERE id = :tenantId FOR UPDATE", nativeQuery = true)
-    String lockTenantStatus(UUID tenantId);
+public interface CallLogRepository extends JpaRepository<CallLog, UUID>, CallHistoryQueries {
+    boolean existsByAgent_IdAndDirectionAndDeletedAtIsNullAndStatusIn(
+            UUID agentId, CallDirection direction, Collection<CallStatus> statuses);
+
+    default boolean hasActiveOutbound(UUID agentId) {
+        return existsByAgent_IdAndDirectionAndDeletedAtIsNullAndStatusIn(agentId, CallDirection.OUTBOUND,
+                List.of(CallStatus.QUEUED, CallStatus.IN_PROGRESS, CallStatus.RINGING, CallStatus.CONNECTED));
+    }
 
     @Query(value = """
             SELECT * FROM voice_agent_platform.call_logs
@@ -43,17 +44,20 @@ public interface CallLogRepository extends JpaRepository<CallLog, UUID> {
         String getCustomerName();
         String getCompanyName();
         String getRuntime();
+        Integer getMaxDurationSeconds();
     }
 
     @Query(value = """
-            SELECT id, tenant_id AS "tenantId", agent_id AS "agentId",
+            SELECT c.id, c.tenant_id AS "tenantId", c.agent_id AS "agentId",
                    metadata ->> 'outboundWorkerId' AS "workerId", from_number AS "fromNumber",
                    to_number AS "toNumber", customer_name AS "customerName", company_name AS "companyName",
-                   CAST(metadata -> 'outboundRuntime' AS text) AS "runtime"
-            FROM voice_agent_platform.call_logs
+                   CAST(metadata -> 'outboundRuntime' AS text) AS "runtime",
+                   h.max_seconds AS "maxDurationSeconds"
+            FROM voice_agent_platform.call_logs c
+            LEFT JOIN voice_agent_platform.wallet_holds h ON h.call_id=c.id
             WHERE direction = 'OUTBOUND' AND deleted_at IS NULL
             AND metadata ->> 'outboundDispatchPending' = 'true'
-            ORDER BY created_at, id LIMIT 20
+            ORDER BY c.created_at, c.id LIMIT 20
             """, nativeQuery = true)
     List<PendingOutbound> findPendingOutbound();
 
@@ -77,6 +81,10 @@ public interface CallLogRepository extends JpaRepository<CallLog, UUID> {
 
     // Global SID lookup is used only to detect registration conflicts, including deleted calls.
     Optional<CallLog> findByCallSid(String callSid);
+
+    long countByCallSid(String callSid);
+
+    long countByTenant_Id(UUID tenantId);
 
     Optional<CallLog> findByCallSidAndAgent_IdInAndDeletedAtIsNull(String callSid, Collection<UUID> agentIds);
 

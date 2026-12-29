@@ -12,7 +12,9 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
-import org.springframework.jdbc.core.JdbcTemplate;
+import com.calling.agent_server.tenant.entity.Tenant;
+import com.calling.agent_server.tenant.repository.TenantRepository;
+import org.springframework.data.domain.Example;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -55,7 +57,7 @@ class AuthIntegrationTest extends PostgresIntegrationTest {
     private PasswordEncoder passwordEncoder;
 
     @Autowired
-    private JdbcTemplate jdbcTemplate;
+    private TenantRepository tenants;
 
     @Test
     void swaggerUrlsAreDeniedOutsideDevelopment() throws Exception {
@@ -139,14 +141,14 @@ class AuthIntegrationTest extends PostgresIntegrationTest {
             start.countDown();
             assertThat(List.of(first.get(30, TimeUnit.SECONDS), second.get(30, TimeUnit.SECONDS)))
                     .containsExactlyInAnyOrder(true, false);
-            assertThat(jdbcTemplate.queryForObject("select count(*) from voice_agent_platform.users where email = ?", Long.class, email)).isEqualTo(1L);
-            assertThat(jdbcTemplate.queryForObject("select count(*) from voice_agent_platform.tenants where business_name = ?", Long.class, business)).isEqualTo(1L);
+            assertThat(userRepository.findByEmailIgnoreCase(email)).isPresent();
+            assertThat(tenants.count(Example.of(new Tenant(business, null)))).isEqualTo(1L);
         } finally {
             start.countDown();
             executor.shutdownNow();
             executor.awaitTermination(30, TimeUnit.SECONDS);
-            jdbcTemplate.update("delete from voice_agent_platform.users where email = ?", email);
-            jdbcTemplate.update("delete from voice_agent_platform.tenants where business_name = ?", business);
+            userRepository.findByEmailIgnoreCase(email).ifPresent(userRepository::delete);
+            tenants.findAll(Example.of(new Tenant(business, null))).forEach(tenants::delete);
         }
     }
 

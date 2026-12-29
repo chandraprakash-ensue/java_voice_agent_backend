@@ -32,6 +32,7 @@ public class CallHistoryController extends HistoryReads {
     @Operation(summary = "Queue one outbound call for a published agent",
             description = "Reuse the Idempotency-Key with the same request to retrieve the reserved call.")
     @ApiResponse(responseCode = "202", description = "Call reserved or existing reservation returned")
+    @ApiResponse(responseCode = "402", description = "Insufficient available wallet balance when wallet billing is enabled")
     @ApiResponse(responseCode = "409", description = "Agent is unpublished or the key conflicts with an existing call")
     @ApiResponse(responseCode = "503", description = "Outbound routing unavailable")
     public InternalCallIdentityResponse initiate(
