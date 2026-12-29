@@ -111,6 +111,11 @@ class InternalCallIntegrationTest extends PostgresIntegrationTest {
         createAgent(AGENT_A, TENANT_A, USER_A);
         createAgent(AGENT_B, TENANT_A, USER_A);
         createAgent(AGENT_C, TENANT_B, USER_B);
+        jdbc.update("""
+                UPDATE voice_agent_platform.agents SET settings='{"provider":"ELEVENLABS","voiceId":"sample_voice"}',
+                provider_agent_id='agent_test', provisioning_status='READY', last_synced_at=now(),
+                provisioned_worker_id='outbound' WHERE id=?
+                """, AGENT_A);
     }
 
     @AfterEach
@@ -137,7 +142,9 @@ class InternalCallIntegrationTest extends PostgresIntegrationTest {
         dial(jwt, key, AGENT_A, NUMBER_B).andExpect(status().isAccepted()).andExpect(jsonPath("$.callId").value(id));
         dial(jwt, key, AGENT_A, NUMBER_C).andExpect(status().isConflict());
         assertThat(callLogRepository.findPendingOutbound()).anyMatch(entry -> entry.getId().toString().equals(id)
-                && entry.getWorkerId().equals("outbound") && entry.getFromNumber().equals(NUMBER_A));
+                && entry.getWorkerId().equals("outbound") && entry.getFromNumber().equals(NUMBER_A)
+                && JSON.readTree(entry.getRuntime()).path("providerAgentId").asString().equals("agent_test")
+                && JSON.readTree(entry.getRuntime()).path("agentName").asString().equals("Internal API Test"));
         String token = "outbound-test-worker-token-01234567890";
         String sid = newSid();
         for (String lifecycle : new String[]{"IN_PROGRESS", "RINGING", "CONNECTED", "COMPLETED"}) {
@@ -620,7 +627,8 @@ class InternalCallIntegrationTest extends PostgresIntegrationTest {
         mockMvc.perform(get(base+"/summary").header("Authorization",admin)).andExpect(jsonPath("$.totalCalls").value(0));
     }
 
-    @Autowired private com.calling.agent_server.call.service.CallHistoryService historyService;
+    @org.springframework.test.context.bean.override.mockito.MockitoSpyBean
+    private com.calling.agent_server.call.service.CallObjectStore objects;
 
     @Test
     void signsOnlyAuthorizedAvailableRecordings() throws Exception {
@@ -629,36 +637,46 @@ class InternalCallIntegrationTest extends PostgresIntegrationTest {
         String rid = response(ingest(id, "recordings/" + sid, TOKEN_A, recordingBody(id,sid))
                 .andExpect(status().isCreated()).andReturn()).get("recordingId").asText();
         String url = "/api/v1/calls/" + id + "/recordings/" + rid + "/playback";
-        var server = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1",0),0);
-        var hits = new java.util.concurrent.atomic.AtomicInteger();
-        String token = UUID.randomUUID().toString();
-        server.createContext("/internal/playback", exchange -> {
-            hits.incrementAndGet();
-            var fields = JSON.readTree(exchange.getRequestBody());
-            boolean valid = ("Bearer " + token).equals(exchange.getRequestHeaders().getFirst("Authorization"))
-                    && fields.get("key").asText().equals(storageRoot(id) + "recordings/" + sid + ".wav");
-            byte[] body = "{\"url\":\"https://storage.example.test/test\",\"expiresIn\":60}".getBytes();
-            exchange.sendResponseHeaders(valid ? 200 : 403,body.length);
-            exchange.getResponseBody().write(body);
-            exchange.close();
-        });
-        server.start();
-        Object previousSigner = ReflectionTestUtils.getField(historyService,"signer");
-        Object previousToken = ReflectionTestUtils.getField(historyService,"token");
-        try {
-            ReflectionTestUtils.setField(historyService,"signer","http://127.0.0.1:" + server.getAddress().getPort());
-            ReflectionTestUtils.setField(historyService,"token",token);
-            String admin = "Bearer " + jwtService.generateToken(users.findById(USER_A).orElseThrow());
-            mockMvc.perform(get(url).header("Authorization",admin)).andExpect(status().isOk())
-                    .andExpect(jsonPath("$.expiresIn").value(60));
+        String key = storageRoot(id) + "recordings/" + sid + ".wav";
+        var admin = "Bearer " + jwtService.generateToken(users.findById(USER_A).orElseThrow());
+        try (var store = new com.calling.agent_server.call.service.CallObjectStore(
+                "https://storage.example.test/storage/v1/s3", "us-east-1", "test-access", "test-secret", 60)) {
+            org.mockito.Mockito.doReturn(store.playbackUrl("private-calls", key)).when(objects)
+                    .playbackUrl("private-calls", key);
+            org.mockito.Mockito.doReturn(60).when(objects).ttl();
+            var result = mockMvc.perform(get(url).header("Authorization",admin)).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.expiresIn").value(60)).andReturn();
+            String signed = response(result).path("url").asString();
+            assertThat(signed).startsWith("https://storage.example.test/storage/v1/s3/private-calls/" + key + "?")
+                    .contains("X-Amz-Signature=", "X-Amz-Expires=60").doesNotContain("test-secret");
             mockMvc.perform(get(url.replace(id.toString(),registeredCall().toString())).header("Authorization",admin))
                     .andExpect(status().isNotFound());
-            assertThat(hits.get()).isOne();
-        } finally {
-            server.stop(0);
-            ReflectionTestUtils.setField(historyService,"signer",previousSigner);
-            ReflectionTestUtils.setField(historyService,"token",previousToken);
+            org.mockito.Mockito.verify(objects).playbackUrl("private-calls", key);
         }
+    }
+
+    @Test
+    void archiveFallbackChecksOwnershipAndFiltersNonSpokenLines() throws Exception {
+        UUID id = registeredCall();
+        String key = storageRoot(id) + "call.json";
+        update(id, TOKEN_A, """
+                {"callJsonBucket":"private-calls","callJsonStorageKey":"%s"}
+                """.formatted(key)).andExpect(status().isOk());
+        var archive = JSON.readTree("""
+                {"tenantId":"%s","agentId":"%s","callId":"%s","transcript":[
+                    {"role":"user","text":"Hello"},{"role":"assistant","text":"Welcome"},
+                    {"role":"assistant","source":"clip","text":"intro"},{"role":"user","ignored":true,"text":"noise"}]}
+                """.formatted(TENANT_A, AGENT_A, id));
+        org.mockito.Mockito.doReturn(archive).when(objects).readArchive("private-calls", key);
+        String path = "/api/v1/calls/" + id + "/transcript/download";
+        String admin = "Bearer " + jwtService.generateToken(users.findById(USER_A).orElseThrow());
+        String other = "Bearer " + jwtService.generateToken(users.findById(USER_B).orElseThrow());
+        mockMvc.perform(get(path).header("Authorization",other)).andExpect(status().isNotFound());
+        var download = mockMvc.perform(get(path).header("Authorization",admin)).andExpect(status().isOk()).andReturn();
+        assertThat(download.getResponse().getContentAsString().lines().toList()).containsExactly("USER: Hello", "AGENT: Welcome");
+        org.mockito.Mockito.verify(objects).readArchive("private-calls", key);
+        org.mockito.Mockito.doReturn(JSON.readTree("{}")).when(objects).readArchive("private-calls", key);
+        mockMvc.perform(get(path).header("Authorization",admin)).andExpect(status().isBadGateway());
     }
 
     private void createTenant(UUID tenantId, UUID userId) {

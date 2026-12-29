@@ -3,6 +3,14 @@ package com.calling.agent_server.agent;
 import com.calling.agent_server.agent.entity.Agent;
 import com.calling.agent_server.agent.enums.AgentStatus;
 import com.calling.agent_server.agent.repository.AgentRepository;
+import com.calling.agent_server.agent.service.ElevenLabsClient;
+import com.calling.agent_server.config.InternalWorkerRegistry;
+import com.calling.agent_server.config.OutboundProperties.Route;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.web.server.ResponseStatusException;
+import java.net.URI;
+import java.util.Optional;
+import static org.mockito.Mockito.*;
 import com.calling.agent_server.auth.service.JwtService;
 import com.calling.agent_server.support.PostgresIntegrationTest;
 import com.calling.agent_server.tenant.entity.Tenant;
@@ -46,7 +54,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-@SpringBootTest
+@SpringBootTest(properties = "JAVA_DISPATCH_TOKEN=mock-dispatch-token-01234567890123456789")
 @AutoConfigureMockMvc
 @Transactional
 class AgentMutationIntegrationTest extends PostgresIntegrationTest {
@@ -64,6 +72,8 @@ class AgentMutationIntegrationTest extends PostgresIntegrationTest {
     @Autowired private UserRepository userRepository;
     @Autowired private AgentRepository agentRepository;
     @Autowired private EntityManager entityManager;
+    @MockitoBean private InternalWorkerRegistry workers;
+    @MockitoBean private ElevenLabsClient provider;
 
     private Tenant tenant;
     private User admin;
@@ -75,6 +85,9 @@ class AgentMutationIntegrationTest extends PostgresIntegrationTest {
         admin = saveUser(tenant, Role.TENANT_ADMIN, true);
         User creator = saveUser(tenant, Role.TENANT_ADMIN, true);
         agent = saveAgent(tenant, creator, AgentStatus.PUBLISHED);
+        when(workers.outboundRoute(tenant.getId(), agent.getId())).thenReturn(Optional.of(
+                new Route(tenant.getId(), agent.getId(), "worker", "+12025550100", URI.create("http://localhost:7863"))));
+        doReturn("agent_mock").when(provider).synchronize(any());
     }
 
     @Test
@@ -102,6 +115,10 @@ class AgentMutationIntegrationTest extends PostgresIntegrationTest {
     void allowedLifecycleTransitionsPreserveAgentConfiguration(AgentStatus from, AgentStatus to) throws Exception {
         UUID id = agent.getId();
         agent.setStatus(from);
+        if (to == AgentStatus.PUBLISHED) {
+            agent.setSettings(JsonNodeFactory.instance.objectNode().put("previousKey", "old")
+                    .put("provider", "ELEVENLABS").put("voiceId", "test_voice"));
+        }
         agentRepository.saveAndFlush(agent);
         entityManager.clear();
         Agent original = agentRepository.findById(id).orElseThrow();
@@ -416,6 +433,60 @@ class AgentMutationIntegrationTest extends PostgresIntegrationTest {
         ReflectionTestUtils.setField(user, "role", role);
         ReflectionTestUtils.setField(user, "enabled", enabled);
         return userRepository.saveAndFlush(user);
+    }
+
+    @Test
+    void publicationRequiresConfigurationAndRejectsServerFields() throws Exception {
+        agent.setStatus(AgentStatus.DRAFT);
+        agentRepository.saveAndFlush(agent);
+        publish().andExpect(status().isBadRequest());
+        mockMvc.perform(put(ENDPOINT, agent.getId()).header("Authorization", bearer(admin))
+                        .contentType("application/json").content(CONFIGURATION.replace("language", "providerAgentId")))
+                .andExpect(status().isBadRequest());
+        verify(provider, never()).synchronize(any());
+    }
+
+    @Test
+    void missingWorkerRoutePreventsPublication() throws Exception {
+        makeDraft();
+        when(workers.outboundRoute(tenant.getId(), agent.getId())).thenReturn(Optional.empty());
+        publish().andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.detail").value("No outbound worker route for this agent"));
+        verify(provider, never()).synchronize(any());
+    }
+
+    @Test
+    void provisioningFailureLeavesDraftAndUncertainCreationCannotBeRetried() throws Exception {
+        makeDraft();
+        doThrow(new ResponseStatusException(org.springframework.http.HttpStatus.BAD_GATEWAY))
+                .when(provider).synchronize(any());
+        publish().andExpect(status().isBadGateway());
+        assertThat(agent.getStatus()).isEqualTo(AgentStatus.DRAFT);
+        assertThat(agent.getProvisioningStatus()).isEqualTo("UNCERTAIN");
+        publish().andExpect(status().isConflict());
+        verify(provider, times(1)).synchronize(any());
+    }
+
+    @Test
+    void republishingUsesExistingProviderIdentity() throws Exception {
+        makeDraft();
+        publish().andExpect(status().isOk()).andExpect(jsonPath("$.outboundReady").value(true));
+        mockMvc.perform(patch(STATUS_ENDPOINT, agent.getId()).header("Authorization", bearer(admin))
+                        .contentType("application/json").content(statusBody(AgentStatus.DRAFT)))
+                .andExpect(status().isOk());
+        publish().andExpect(status().isOk());
+        verify(provider).synchronize(argThat(request -> "agent_mock".equals(request.runtime().providerAgentId())));
+    }
+
+    private void makeDraft() {
+        agent.setStatus(AgentStatus.DRAFT);
+        agent.setSettings(JsonNodeFactory.instance.objectNode().put("provider", "ELEVENLABS").put("voiceId", "voice"));
+        agentRepository.saveAndFlush(agent);
+    }
+
+    private org.springframework.test.web.servlet.ResultActions publish() throws Exception {
+        return mockMvc.perform(patch(STATUS_ENDPOINT, agent.getId()).header("Authorization", bearer(admin))
+                .contentType("application/json").content(statusBody(AgentStatus.PUBLISHED)));
     }
 
     private Agent saveAgent(Tenant tenant, User creator, AgentStatus statusValue) {

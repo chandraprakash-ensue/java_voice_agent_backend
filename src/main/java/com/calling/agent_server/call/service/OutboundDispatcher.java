@@ -54,6 +54,11 @@ public class OutboundDispatcher {
             body.put("from_number", call.getFromNumber());
             body.put("customer_name", call.getCustomerName());
             body.put("company_name", call.getCompanyName());
+            if (call.getRuntime() == null) {
+                log.warn("Outbound call {} has no provisioned runtime", call.getId());
+                continue;
+            }
+            body.put("runtime", json.readTree(call.getRuntime()));
 
             URI url = route.get().workerUrl().resolve("/dialout");
             try {

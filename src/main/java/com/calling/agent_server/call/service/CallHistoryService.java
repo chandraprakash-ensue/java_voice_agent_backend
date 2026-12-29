@@ -4,15 +4,12 @@ import com.calling.agent_server.call.dto.*;
 import com.calling.agent_server.call.dto.CallHistory.*;
 import com.calling.agent_server.call.entity.*;
 import com.calling.agent_server.call.enums.CallRecordingStatus;
-import com.calling.agent_server.call.enums.CallDirection;
 import com.calling.agent_server.call.repository.*;
 import com.calling.agent_server.common.dto.PageResponse;
-import com.calling.agent_server.config.InternalWorkerRegistry;
 import com.calling.agent_server.tenant.enums.TenantStatus;
 import com.calling.agent_server.tenant.repository.TenantRepository;
 import com.calling.agent_server.user.enums.Role;
 import com.calling.agent_server.user.repository.UserRepository;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.*;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.AccessDeniedException;
@@ -21,11 +18,7 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
-import tools.jackson.databind.json.JsonMapper;
-
-import java.net.URI;
-import java.net.http.*;
-import java.time.Duration;
+import tools.jackson.databind.JsonNode;
 import java.util.*;
 
 @Service
@@ -40,19 +33,11 @@ public class CallHistoryService {
     private final CallTurnRepository turns;
     private final CallHistoryQueries queries;
     private final CallStorage storage;
-    private final InternalWorkerRegistry workers;
-    // The private Uvicorn listener handles HTTP/1.1. Avoid a cleartext HTTP/2 upgrade losing the POST body.
-    private final HttpClient client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
-            .connectTimeout(Duration.ofSeconds(3)).build();
-    private final JsonMapper json = JsonMapper.builder().build();
-    @Value("${HISTORY_SIGNER_URL:}") private String signer;
-    @Value("${JAVA_DISPATCH_TOKEN:}") private String token;
-    @Value("${PLAYBACK_TTL_SECONDS:120}") private int ttl;
-
+    private final CallObjectStore objects;
     public CallHistoryService(UserRepository users, TenantRepository tenants, CallLogRepository calls,
                               CallRecordingRepository recordings, CallTranscriptLineRepository lines,
                               CallTurnRepository turns, CallHistoryQueries queries, CallStorage storage,
-                              InternalWorkerRegistry workers) {
+                              CallObjectStore objects) {
         this.users = users;
         this.tenants = tenants;
         this.calls = calls;
@@ -61,7 +46,7 @@ public class CallHistoryService {
         this.turns = turns;
         this.queries = queries;
         this.storage = storage;
-        this.workers = workers;
+        this.objects = objects;
     }
 
     private UUID scope(UUID tenant) {
@@ -148,33 +133,32 @@ public class CallHistoryService {
         var recording = recording(call,recordingId);
         if (recording.getStatus() != CallRecordingStatus.AVAILABLE) throw missing();
         storage.validateRecording(call,recording.getRecordingSid(),recording.getStorageBucket(),recording.getStorageKey());
-        String signerBase = signer;
-        if (call.getDirection() == CallDirection.OUTBOUND) {
-            signerBase = workers.outboundRoute(call.getTenant().getId(), call.getAgent().getId())
-                    .map(route -> route.workerUrl().toString().replaceFirst("/+$", ""))
-                    .orElse(signer);
+        return new Playback(objects.playbackUrl(recording.getStorageBucket(), recording.getStorageKey()), objects.ttl());
+    }
+
+    public List<String> archivedTranscript(UUID tenant, UUID id) {
+        CallLog call = call(tenant, id);
+        if (call.getCallJsonStorageKey() == null) return List.of();
+        storage.validateJson(call, call.getCallJsonBucket(), call.getCallJsonStorageKey());
+        JsonNode archive = objects.readArchive(call.getCallJsonBucket(), call.getCallJsonStorageKey());
+        if (archive == null || !call.getId().toString().equals(archive.path("callId").asString())
+                || !call.getTenant().getId().toString().equals(archive.path("tenantId").asString())
+                || !call.getAgent().getId().toString().equals(archive.path("agentId").asString())
+                || !archive.path("transcript").isArray()) {
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Invalid call archive");
         }
-        if (token.length() < 32 || signerBase.isBlank() || ttl < 1 || ttl > 300) {
-            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+        List<String> result = new ArrayList<>();
+        for (JsonNode line : archive.path("transcript")) {
+            if (line.path("ignored").asBoolean(false) || "clip".equals(line.path("source").asString())
+                    || !line.path("text").isString() || line.path("text").asString().isBlank()) continue;
+            String role = switch (line.path("role").asString()) {
+                case "user" -> "USER";
+                case "assistant" -> "AGENT";
+                default -> null;
+            };
+            if (role != null) result.add(role + ": " + line.path("text").asString());
         }
-        var body = Map.of("tenantId",call.getTenant().getId(),"agentId",call.getAgent().getId(),"callId",id,
-                "recordingSid",recording.getRecordingSid(),"bucket",recording.getStorageBucket(),
-                "key",recording.getStorageKey(),"expiresIn",ttl);
-        try {
-            var request = HttpRequest.newBuilder(URI.create(signerBase + "/internal/playback"))
-                    .timeout(Duration.ofSeconds(5)).header("Authorization","Bearer " + token)
-                    .header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body))).build();
-            var result = client.send(request,HttpResponse.BodyHandlers.ofString());
-            if (result.statusCode() == 200) {
-                var playback = json.readValue(result.body(), Playback.class);
-                if (playback.url().startsWith("https://") && playback.expiresIn() > 0 && playback.expiresIn() <= ttl) return playback;
-            }
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        } catch (java.io.IOException | RuntimeException ignored) {
-            // Keep provider errors and signed URLs out of API responses.
-        }
-        throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Playback unavailable");
+        return result;
     }
 
     @PreAuthorize("hasRole('TENANT_ADMIN')")

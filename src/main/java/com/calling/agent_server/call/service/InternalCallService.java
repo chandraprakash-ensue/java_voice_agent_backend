@@ -39,7 +39,7 @@ public class InternalCallService {
     private final CallStorage storage;
     private static final String UNCONFIRMED_DISPATCH = "TWILIO_DISPATCH_UNCONFIRMED";
     private static final Set<String> RESERVED = Set.of("twilioAccountSid", "providerSequence", "tenantId", "agentId",
-            "callId", "callSid", "outboundIdempotencyKey", "outboundWorkerId", "outboundDispatchPending");
+            "callId", "callSid", "outboundIdempotencyKey", "outboundWorkerId", "outboundDispatchPending", "outboundRuntime");
 
     public InternalCallService(CallLogRepository callLogRepository, AgentRepository agentRepository,
                                InternalWorkerRegistry workerRegistry, WorkerCallAccess access, CallStorage storage) {

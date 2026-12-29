@@ -17,6 +17,12 @@ import java.util.Optional;
 import java.util.UUID;
 
 public interface CallLogRepository extends JpaRepository<CallLog, UUID> {
+    @Query(value = """
+            SELECT EXISTS (SELECT 1 FROM voice_agent_platform.call_logs
+            WHERE agent_id = :agentId AND direction = 'OUTBOUND' AND deleted_at IS NULL
+            AND status IN ('QUEUED','IN_PROGRESS','RINGING','CONNECTED'))
+            """, nativeQuery = true)
+    boolean hasActiveOutbound(UUID agentId);
     @Query(value = "SELECT status FROM voice_agent_platform.tenants WHERE id = :tenantId FOR UPDATE", nativeQuery = true)
     String lockTenantStatus(UUID tenantId);
 
@@ -36,12 +42,14 @@ public interface CallLogRepository extends JpaRepository<CallLog, UUID> {
         String getToNumber();
         String getCustomerName();
         String getCompanyName();
+        String getRuntime();
     }
 
     @Query(value = """
             SELECT id, tenant_id AS "tenantId", agent_id AS "agentId",
                    metadata ->> 'outboundWorkerId' AS "workerId", from_number AS "fromNumber",
-                   to_number AS "toNumber", customer_name AS "customerName", company_name AS "companyName"
+                   to_number AS "toNumber", customer_name AS "customerName", company_name AS "companyName",
+                   CAST(metadata -> 'outboundRuntime' AS text) AS "runtime"
             FROM voice_agent_platform.call_logs
             WHERE direction = 'OUTBOUND' AND deleted_at IS NULL
             AND metadata ->> 'outboundDispatchPending' = 'true'

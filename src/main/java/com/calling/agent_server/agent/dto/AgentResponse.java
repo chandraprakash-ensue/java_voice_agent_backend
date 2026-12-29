@@ -16,6 +16,9 @@ public record AgentResponse(
         AgentStatus status,
         UUID createdBy,
         Instant createdAt,
-        Instant updatedAt
+        Instant updatedAt,
+        String provisioningStatus,
+        Instant lastSyncedAt,
+        boolean outboundReady
         ) {
 }

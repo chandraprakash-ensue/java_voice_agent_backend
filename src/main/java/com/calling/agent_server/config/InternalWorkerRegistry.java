@@ -75,7 +75,9 @@ public final class InternalWorkerRegistry implements OpaqueTokenIntrospector {
             if (route.tenantId() == null || route.agentId() == null || route.workerId() == null
                     || !workers.containsKey(route.workerId()) || route.callerNumber() == null
                     || !route.callerNumber().matches("\\+[1-9][0-9]{1,14}") || url == null || url.getHost() == null
-                    || !Set.of("http", "https").contains(url.getScheme()) || url.getUserInfo() != null) {
+                    || !Set.of("http", "https").contains(url.getScheme()) || url.getUserInfo() != null
+                    || url.getQuery() != null || url.getFragment() != null || url.getPort() > 65535
+                    || !url.getPath().matches("/?")) {
                 throw new IllegalArgumentException("Invalid outbound worker route");
             }
             if (routes.putIfAbsent(new Assignment(route.tenantId(), route.agentId()), route) != null) {

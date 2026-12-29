@@ -22,6 +22,10 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.transaction.PlatformTransactionManager;
+import com.calling.agent_server.call.repository.CallLogRepository;
+import java.util.Set;
 import org.springframework.web.server.ResponseStatusException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.JsonNodeFactory;
@@ -33,15 +37,24 @@ public class AgentService {
     private final AgentRepository agentRepository;
     private final UserRepository userRepository;
     private final TenantRepository tenantRepository;
+    private final AgentProvisioner provisioner;
+    private final TransactionTemplate transactions;
+    private final CallLogRepository calls;
 
     public AgentService(
             AgentRepository agentRepository,
             UserRepository userRepository,
-            TenantRepository tenantRepository
+            TenantRepository tenantRepository,
+            AgentProvisioner provisioner,
+            PlatformTransactionManager transactionManager,
+            CallLogRepository calls
     ) {
         this.agentRepository = agentRepository;
         this.userRepository = userRepository;
         this.tenantRepository = tenantRepository;
+        this.provisioner = provisioner;
+        this.transactions = new TransactionTemplate(transactionManager);
+        this.calls = calls;
     }
 
     @Transactional
@@ -66,21 +79,79 @@ public class AgentService {
     public AgentResponse updateAgent(UUID agentId, CreateAgentRequest request, Authentication authentication) {
         User user = requireActiveTenantAdmin(authentication);
         Agent agent = findAvailableAgent(agentId, user.getTenant().getId());
+        requireIdle(agent);
+        if (agent.isRuntimeReady()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Move the agent to DRAFT before editing");
+        }
+        agent.invalidateRuntime();
         applyConfiguration(agent, request);
         agent.markUpdated();
         return toAgentResponse(agentRepository.saveAndFlush(agent));
     }
 
-    @Transactional
     @PreAuthorize("hasRole('TENANT_ADMIN')")
     public AgentResponse updateAgentStatus(UUID agentId, AgentStatus targetStatus, Authentication authentication) {
-        User user = requireActiveTenantAdmin(authentication);
-        Agent agent = findAvailableAgent(agentId, user.getTenant().getId());
-        if (!agent.getStatus().canTransitionTo(targetStatus)) {
+        if (targetStatus != AgentStatus.PUBLISHED) {
+            return transactions.execute(tx -> {
+                Agent agent = transition(agentId, targetStatus, authentication);
+                agent.setStatus(targetStatus);
+                return toAgentResponse(agentRepository.saveAndFlush(agent));
+            });
+        }
+        AgentProvisioner.Plan plan = transactions.execute(tx -> {
+            Agent agent = transition(agentId, targetStatus, authentication);
+            if ("UNCERTAIN".equals(agent.getProvisioningStatus())) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "Confirm the provider agent identity before retrying creation");
+            }
+            if (calls.hasActiveOutbound(agentId)) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "Wait for outbound calls to finish before publishing");
+            }
+            var prepared = provisioner.prepare(agent);
+            agent.startSync();
+            return prepared;
+        });
+        String providerId;
+        try {
+            providerId = provisioner.synchronize(plan);
+        } catch (RuntimeException error) {
+            boolean rejected = error instanceof ResponseStatusException response
+                    && (response.getStatusCode().is4xxClientError() || response.getStatusCode() == HttpStatus.SERVICE_UNAVAILABLE);
+            boolean uncertain = plan.request().runtime().providerAgentId() == null && !rejected;
+            transactions.executeWithoutResult(tx -> findAvailableAgent(agentId, plan.request().tenantId()).failSync(uncertain));
+            throw error;
+        }
+        AgentResponse result = transactions.execute(tx -> {
+            Agent agent = findAvailableAgent(agentId, plan.request().tenantId());
+            agent.finishSync(providerId, plan.route().workerId());
+            // Persist the external ID even if the administrator lost access during synchronization.
+            try {
+                if (requireActiveTenantAdmin(authentication).getTenant().getId().equals(plan.request().tenantId())) {
+                    return toAgentResponse(agentRepository.saveAndFlush(agent));
+                }
+            } catch (AccessDeniedException denied) {
+                // Leave the synchronized agent in DRAFT.
+            }
+            agent.setStatus(AgentStatus.DRAFT);
+            agent.invalidateRuntime();
+            return null;
+        });
+        if (result == null) throw new AccessDeniedException("Agent publication authorization changed");
+        return result;
+    }
+
+    private Agent transition(UUID id, AgentStatus target, Authentication auth) {
+        Agent agent = findAvailableAgent(id, requireActiveTenantAdmin(auth).getTenant().getId());
+        requireIdle(agent);
+        if (!agent.getStatus().canTransitionTo(target)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Invalid agent status transition");
         }
-        agent.setStatus(targetStatus);
-        return toAgentResponse(agentRepository.saveAndFlush(agent));
+        return agent;
+    }
+
+    private void requireIdle(Agent agent) {
+        if ("SYNCING".equals(agent.getProvisioningStatus())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Agent provisioning is in progress");
+        }
     }
 
     @Transactional
@@ -88,6 +159,7 @@ public class AgentService {
     public void deleteAgent(UUID agentId, Authentication authentication) {
         User user = requireActiveTenantAdmin(authentication);
         Agent agent = findAvailableAgent(agentId, user.getTenant().getId());
+        requireIdle(agent);
         agent.markDeleted();
     }
 
@@ -134,6 +206,12 @@ public class AgentService {
         }
         if (!settings.isObject()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Settings must be a JSON object");
+        }
+        for (var property : settings.properties()) {
+            if (!Set.of("provider", "voiceId", "language").contains(property.getKey())
+                    || !property.getValue().isString()) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Only provider, voiceId and language settings are supported");
+            }
         }
 
         agent.setTitle(request.title().trim());
@@ -210,7 +288,10 @@ public class AgentService {
                 agent.getStatus(),
                 agent.getCreatedBy().getId(),
                 agent.getCreatedAt(),
-                agent.getUpdatedAt()
+                agent.getUpdatedAt(),
+                agent.getProvisioningStatus(),
+                agent.getLastSyncedAt(),
+                provisioner.ready(agent)
         );
     }
 }

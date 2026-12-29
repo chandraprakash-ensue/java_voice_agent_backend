@@ -161,13 +161,13 @@ Use a disposable PostgreSQL database and a private test bucket. Keep production 
 
 | Component | Settings |
 | --- | --- |
-| Java | Existing datasource, JWT and worker routes above. Set `RECORDING_S3_BUCKET` or `app.calls.bucket`, `JAVA_DISPATCH_TOKEN`, `HISTORY_SIGNER_URL` and `PLAYBACK_TTL_SECONDS` (1–300, default 120). |
+| Java | Existing datasource, JWT and worker routes above. Set the five storage variables below, `JAVA_DISPATCH_TOKEN` for outbound dispatch and `PLAYBACK_TTL_SECONDS` (1–300, default 120). |
 | Inbound worker | `CALL_HISTORY_MODE=java`, `VOICE_WORKER_ID` matching the configured worker, `JAVA_BACKEND_URL` without an API suffix and `JAVA_SERVICE_TOKEN` matching its opaque credential. Use a distinct shared `JAVA_DISPATCH_TOKEN` of at least 32 random characters. |
 | Twilio and speech | Existing `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_PUBLIC_URL`, `TWILIO_RECORD_CALLS` and existing provider settings. Use signed test callbacks for verification. |
 | Storage | `RECORDING_S3_ENDPOINT`, `RECORDING_S3_REGION`, `RECORDING_S3_BUCKET`, `RECORDING_S3_ACCESS_KEY`, `RECORDING_S3_SECRET_KEY`. Require a private bucket with public access disabled. Set `KEEP_LOCAL_RECORDINGS=false` to exercise uploads. |
 | React | `VITE_JAVA_BACKEND_URL=http://localhost:8081`. The browser receives user JWTs and temporary playback URLs. |
 
-Local processes can use `http://127.0.0.1:8081` for Java and `http://127.0.0.1:7861` for the private signer. The worker starts its signer only in Java mode. POST `/internal/playback` accepts the dispatch Bearer token and tenantId, agentId, callId, recordingSid, bucket, key and expiresIn. Keep the signer off public ingress.
+Java uses the HTTPS S3 endpoint with path-style addressing to sign playback URLs and read call archives. Transcript downloads prefer PostgreSQL lines. When those are absent, Java checks the archive's tenant, agent and call IDs and reads the spoken transcript from call.json (maximum 8 MiB). Java Compose accepts `JAVA_RECORDING_S3_ACCESS_KEY` and `JAVA_RECORDING_S3_SECRET_KEY` as overrides. Prefer read-only credentials for Java and upload credentials for Python, scoped to the private bucket where supported. The inbound compatibility listener remains private.
 
 For Docker Desktop run `docker compose up --build agent-server` in the Java project and `docker compose --profile inbound up --build inbound-agent` in the Python project with the isolated configuration. The two projects default to `host.docker.internal` on ports 8081 and 7861. The worker exposes public webhook traffic separately on host port 7862. For hosts without loopback forwarding, attach both containers to one private Docker network and use `http://agent-server:8081` and `http://inbound-agent:7861` respectively. Supply Java worker credentials via the mounted secrets file or explicitly inject its referenced environment variables into the Java container. Run `npm ci` and `npm run dev` in client_panel and open http://localhost:5173.
 

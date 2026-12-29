@@ -43,7 +43,7 @@ app.outbound.routes[0].caller-number=+12025550100
 app.outbound.routes[0].worker-url=http://host.docker.internal:7863
 ```
 
-Inject the referenced service token into Java alongside its existing database, JWT and storage settings. Configure a separate `JAVA_DISPATCH_TOKEN` of at least 32 characters on Java and Python. Java uses the same trusted private worker URL for signing that route's recording playback.
+Inject the referenced service token into Java alongside its existing database, JWT and storage settings. Configure a separate `JAVA_DISPATCH_TOKEN` of at least 32 characters on Java and Python. The private worker URL handles dialing. Java signs recording playback URLs directly using the configured S3 credentials.
 
 For Python Compose, set `OUTBOUND_CALL_HISTORY_MODE=java`, `OUTBOUND_VOICE_WORKER_ID=outbound-worker` and `OUTBOUND_JAVA_SERVICE_TOKEN` to the token registered in Java. For a direct Python process use `CALL_DIRECTION=outbound`, `CALL_HISTORY_MODE=java`, `VOICE_WORKER_ID` and `JAVA_SERVICE_TOKEN`. Set `JAVA_BACKEND_URL`, the existing Twilio account and auth settings, and the private `RECORDING_S3_*` settings. Set `TWILIO_PUBLIC_URL` to the HTTPS host for the public worker. Compose exposes the public worker on port 7860 and the private listener on host port 7863. On a private Docker network use the worker's port 7861 directly. Keep the private listener outside public ingress. For Java running directly on the host, use `http://127.0.0.1:7863` as the worker URL.
 

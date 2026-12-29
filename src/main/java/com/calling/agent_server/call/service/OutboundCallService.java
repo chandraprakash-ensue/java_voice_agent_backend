@@ -7,11 +7,11 @@ import com.calling.agent_server.call.dto.InternalCallIdentityResponse;
 import com.calling.agent_server.call.entity.CallLog;
 import com.calling.agent_server.call.enums.CallDirection;
 import com.calling.agent_server.call.repository.CallLogRepository;
-import com.calling.agent_server.config.InternalWorkerRegistry;
+import com.calling.agent_server.agent.service.AgentProvisioner;
+import tools.jackson.databind.json.JsonMapper;
 import com.calling.agent_server.tenant.enums.TenantStatus;
 import com.calling.agent_server.user.enums.Role;
 import com.calling.agent_server.user.repository.UserRepository;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -20,6 +20,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Objects;
 import java.util.UUID;
@@ -29,16 +30,15 @@ public class OutboundCallService {
     private final UserRepository users;
     private final AgentRepository agents;
     private final CallLogRepository calls;
-    private final InternalWorkerRegistry workers;
-    private final String dispatchToken;
+    private final AgentProvisioner provisioner;
+    private final JsonMapper json = JsonMapper.builder().build();
 
     public OutboundCallService(UserRepository users, AgentRepository agents, CallLogRepository calls,
-                               InternalWorkerRegistry workers, @Value("${JAVA_DISPATCH_TOKEN:}") String dispatchToken) {
+                               AgentProvisioner provisioner) {
         this.users = users;
         this.agents = agents;
         this.calls = calls;
-        this.workers = workers;
-        this.dispatchToken = dispatchToken;
+        this.provisioner = provisioner;
     }
 
     @Transactional
@@ -78,19 +78,24 @@ public class OutboundCallService {
         if (agent.getStatus() != AgentStatus.PUBLISHED) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Agent must be published");
         }
-        var route = workers.outboundRoute(tenantId, request.agentId())
-                .filter(ignored -> dispatchToken.length() >= 32)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Outbound routing unavailable"));
+        var plan = provisioner.prepare(agent);
+        if (!agent.isRuntimeReady()) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Agent runtime is not provisioned. Republish the agent.");
+        }
+        var route = plan.route();
 
         var call = new CallLog(agent, CallDirection.OUTBOUND);
         call.setFromNumber(route.callerNumber());
         call.setToNumber(request.toNumber());
         call.setCustomerName(customer);
         call.setCompanyName(company);
+        ObjectNode runtime = json.valueToTree(plan.request().runtime());
+        runtime.put("agentName", plan.request().title());
         call.setMetadata(JsonNodeFactory.instance.objectNode()
                 .put("outboundIdempotencyKey", key)
                 .put("outboundWorkerId", route.workerId())
-                .put("outboundDispatchPending", true));
+                .put("outboundDispatchPending", true)
+                .set("outboundRuntime", runtime));
         return identity(calls.saveAndFlush(call));
     }
 

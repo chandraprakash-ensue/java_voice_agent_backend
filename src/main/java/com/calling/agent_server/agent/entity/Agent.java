@@ -64,6 +64,55 @@ public class Agent {
     @Column(name = "deleted_at")
     private Instant deletedAt;
 
+    @Column(length = 128)
+    private String providerAgentId;
+
+    @Column(nullable = false, length = 20)
+    private String provisioningStatus = "UNCONFIGURED";
+
+    private Instant lastSyncedAt;
+    private String provisionedWorkerId;
+
+    public String getProviderAgentId() {
+        return providerAgentId;
+    }
+
+    public String getProvisioningStatus() {
+        return provisioningStatus;
+    }
+
+    public Instant getLastSyncedAt() {
+        return lastSyncedAt;
+    }
+
+    public String getProvisionedWorkerId() {
+        return provisionedWorkerId;
+    }
+
+    public boolean isRuntimeReady() {
+        return status == AgentStatus.PUBLISHED && "READY".equals(provisioningStatus);
+    }
+
+    public void startSync() {
+        provisioningStatus = "SYNCING";
+    }
+
+    public void failSync(boolean uncertain) {
+        provisioningStatus = uncertain ? "UNCERTAIN" : "FAILED";
+    }
+
+    public void finishSync(String id, String workerId) {
+        providerAgentId = id;
+        provisionedWorkerId = workerId;
+        lastSyncedAt = Instant.now();
+        provisioningStatus = "READY";
+        status = AgentStatus.PUBLISHED;
+    }
+
+    public void invalidateRuntime() {
+        if (providerAgentId != null) provisioningStatus = "STALE";
+    }
+
     public Agent() {
 
     }

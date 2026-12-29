@@ -80,9 +80,11 @@ public abstract class HistoryReads {
     @Operation(summary = "Download the ordered transcript as UTF-8 text")
     public void download(@PathVariable(required = false) UUID tenantId, @PathVariable UUID callId, HttpServletResponse response) throws IOException {
         var batch = service.lines(tenantId, callId, 0, 100);
+        var archive = batch.isEmpty() ? service.archivedTranscript(tenantId, callId) : java.util.List.<String>of();
         response.setContentType("text/plain;charset=UTF-8");
         response.setHeader("Content-Disposition", "attachment; filename=\"transcript-" + callId + ".txt\"");
         var writer = response.getWriter();
+        archive.forEach(writer::println);
         while (!batch.isEmpty()) {
             for (var line : batch) writer.println(line.role() + ": " + line.content());
             if (batch.size() < 100 || writer.checkError()) break;

@@ -150,6 +150,8 @@ public class AgentController {
                     Requires an enabled tenant administrator of an active tenant.
                     Allowed transitions are DRAFT to PUBLISHED or ARCHIVED,
                     PUBLISHED to DRAFT or ARCHIVED, and ARCHIVED to DRAFT.
+                    Publishing requires a worker route and ElevenLabs voice settings.
+                    Move an outbound-ready agent to DRAFT before editing it.
                     Returns the updated agent configuration and lifecycle status.
                     """,
             security = @SecurityRequirement(name = OpenApiConfig.BEARER_AUTH))
@@ -160,7 +162,9 @@ public class AgentController {
             @ApiResponse(responseCode = "401", description = "Authentication required", content = @Content),
             @ApiResponse(responseCode = "403", description = "Enabled tenant administrator of an active tenant required", content = @Content),
             @ApiResponse(responseCode = "404", description = "Agent not found in the tenant or already deleted", content = @Content),
-            @ApiResponse(responseCode = "409", description = "Invalid lifecycle status transition", content = @Content)
+            @ApiResponse(responseCode = "409", description = "Invalid transition, active calls or pending provisioning", content = @Content),
+            @ApiResponse(responseCode = "502", description = "Provider synchronization unconfirmed", content = @Content),
+            @ApiResponse(responseCode = "503", description = "Worker route or credentials unavailable", content = @Content)
     })
     public ResponseEntity<AgentResponse> updateAgentStatus(
             @Parameter(description = "Unique identifier of the agent") @PathVariable UUID agentId,
