@@ -20,6 +20,7 @@ import com.calling.agent_server.call.repository.CallLogRepository;
 import com.calling.agent_server.config.InternalWorkerProperties.InboundRoute;
 import com.calling.agent_server.config.InternalWorkerRegistry;
 import com.calling.agent_server.tenant.enums.TenantStatus;
+import com.calling.agent_server.wallet.service.WalletService;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -37,15 +38,20 @@ public class InternalCallService {
     private final InternalWorkerRegistry workerRegistry;
     private final WorkerCallAccess access;
     private final CallStorage storage;
-    private static final Set<String> RESERVED = Set.of("twilioAccountSid", "providerSequence", "tenantId", "agentId", "callId", "callSid");
+    private final WalletService wallet;
+    private static final String UNCONFIRMED_DISPATCH = "TWILIO_DISPATCH_UNCONFIRMED";
+    private static final Set<String> RESERVED = Set.of("twilioAccountSid", "providerSequence", "tenantId", "agentId",
+            "callId", "callSid", "outboundIdempotencyKey", "outboundWorkerId", "outboundDispatchPending", "outboundRuntime");
 
     public InternalCallService(CallLogRepository callLogRepository, AgentRepository agentRepository,
-                               InternalWorkerRegistry workerRegistry, WorkerCallAccess access, CallStorage storage) {
+                               InternalWorkerRegistry workerRegistry, WorkerCallAccess access, CallStorage storage,
+                               WalletService wallet) {
         this.storage = storage;
         this.access = access;
         this.callLogRepository = callLogRepository;
         this.agentRepository = agentRepository;
         this.workerRegistry = workerRegistry;
+        this.wallet = wallet;
     }
 
     @Transactional
@@ -81,7 +87,7 @@ public class InternalCallService {
         String workerId = workerId();
         CallLog call = callLogRepository.findByCallSidAndAgent_IdInAndDeletedAtIsNull(
                         callSid, workerRegistry.authorizedAgentIds(workerId))
-                .filter(candidate -> workerRegistry.hasAccess(workerId, candidate.getTenant().getId(), candidate.getAgent().getId()))
+                .filter(candidate -> access.permits(workerId, candidate))
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Call not found"));
         return toIdentity(call);
     }
@@ -101,14 +107,20 @@ public class InternalCallService {
             }
             call.setCallSid(request.callSid());
         }
+        if (call.getDirection() == CallDirection.OUTBOUND && call.getCallSid() != null
+                && UNCONFIRMED_DISPATCH.equals(call.getFailureReason())) {
+            call.setFailureReason(null);
+        }
         if (!stale(call, request)) {
             applyUpdate(call, request);
         }
         try {
-            return UpdatedCallResponse.from(callLogRepository.saveAndFlush(call));
+            callLogRepository.saveAndFlush(call);
         } catch (DataIntegrityViolationException conflict) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "CallSid already assigned", conflict);
         }
+        wallet.settle(call);
+        return UpdatedCallResponse.from(call);
     }
 
     private boolean stale(CallLog call, UpdateCallRequest request) {
@@ -146,7 +158,10 @@ public class InternalCallService {
         if (request.status() != null) call.setStatus(request.status());
         if (request.durationSeconds() != null) call.setDurationSeconds(request.durationSeconds());
         if (request.outcome() != null) call.setOutcome(request.outcome());
-        if (request.failureReason() != null) call.setFailureReason(request.failureReason());
+        if (request.failureReason() != null && !(call.getDirection() == CallDirection.OUTBOUND
+                && call.getCallSid() != null && UNCONFIRMED_DISPATCH.equals(request.failureReason()))) {
+            call.setFailureReason(request.failureReason());
+        }
 
         ObjectNode metadata = (ObjectNode) call.getMetadata().deepCopy();
         if (request.metadata() != null) {

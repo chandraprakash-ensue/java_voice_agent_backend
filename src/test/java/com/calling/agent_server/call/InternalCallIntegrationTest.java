@@ -16,7 +16,15 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
-import org.springframework.jdbc.core.JdbcTemplate;
+import com.calling.agent_server.support.CallFixtures;
+import org.springframework.context.annotation.Import;
+import com.calling.agent_server.call.entity.CallTranscriptLine;
+import com.calling.agent_server.call.repository.CallTranscriptLineRepository;
+import com.calling.agent_server.call.repository.CallRecordingRepository;
+import com.calling.agent_server.agent.entity.Agent;
+import com.calling.agent_server.agent.enums.AgentStatus;
+import com.calling.agent_server.tenant.enums.TenantStatus;
+import java.util.List;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.transaction.TestTransaction;
@@ -45,6 +53,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @SpringBootTest
 @AutoConfigureMockMvc
+@Import(CallFixtures.class)
 @Transactional
 class InternalCallIntegrationTest extends PostgresIntegrationTest {
 
@@ -60,8 +69,8 @@ class InternalCallIntegrationTest extends PostgresIntegrationTest {
     private static final UUID AGENT_A = UUID.randomUUID();
     private static final UUID AGENT_B = UUID.randomUUID();
     private static final UUID AGENT_C = UUID.randomUUID();
-    private static final UUID USER_A = UUID.randomUUID();
-    private static final UUID USER_B = UUID.randomUUID();
+    private UUID userA;
+    private UUID userB;
     private static final String TOKEN_A = "internal-test-a-012345678901234567890123";
     private static final String TOKEN_B = "internal-test-b-012345678901234567890123";
     private static final String TOKEN_C = "internal-test-c-012345678901234567890123";
@@ -70,7 +79,9 @@ class InternalCallIntegrationTest extends PostgresIntegrationTest {
     private static final JsonMapper JSON = JsonMapper.builder().build();
 
     @Autowired private MockMvc mockMvc;
-    @Autowired private JdbcTemplate jdbc;
+    @Autowired private CallFixtures fixtures;
+    @Autowired private CallTranscriptLineRepository lines;
+    @Autowired private CallRecordingRepository recordings;
     @Autowired private EntityManager entityManager;
     @Autowired private CallLogRepository callLogRepository;
     @Autowired private JwtService jwtService;
@@ -78,11 +89,19 @@ class InternalCallIntegrationTest extends PostgresIntegrationTest {
     @DynamicPropertySource
     static void workers(DynamicPropertyRegistry registry) {
         registry.add("app.calls.bucket", () -> "private-calls");
+        registry.add("JAVA_DISPATCH_TOKEN", () -> "outbound-test-dispatch-token-0123456789");
+        registry.add("app.outbound.routes[0].tenant-id", TENANT_A::toString);
+        registry.add("app.outbound.routes[0].agent-id", AGENT_A::toString);
+        registry.add("app.outbound.routes[0].worker-id", () -> "outbound");
+        registry.add("app.outbound.routes[0].caller-number", () -> NUMBER_A);
+        registry.add("app.outbound.routes[0].worker-url", () -> "http://127.0.0.1:1");
         worker(registry, 0, "first", TOKEN_A, TENANT_A, AGENT_A, NUMBER_A);
         worker(registry, 1, "same-tenant", TOKEN_B, TENANT_A, AGENT_B, NUMBER_B);
         worker(registry, 2, "other-tenant", TOKEN_C, TENANT_B, AGENT_C, NUMBER_C);
         worker(registry, 3, "stale", TOKEN_STALE, TENANT_A, AGENT_C, NUMBER_STALE);
         worker(registry, 4, "replica", TOKEN_REPLICA, TENANT_A, AGENT_A, NUMBER_A);
+        registry.add("app.internal.workers[5].id", () -> "outbound");
+        registry.add("app.internal.workers[5].token", () -> "outbound-test-worker-token-01234567890");
     }
 
     private static void worker(DynamicPropertyRegistry registry, int index, String id, String token,
@@ -98,23 +117,105 @@ class InternalCallIntegrationTest extends PostgresIntegrationTest {
 
     @BeforeEach
     void createFixture() {
-        createTenant(TENANT_A, USER_A);
-        createTenant(TENANT_B, USER_B);
-        createAgent(AGENT_A, TENANT_A, USER_A);
-        createAgent(AGENT_B, TENANT_A, USER_A);
-        createAgent(AGENT_C, TENANT_B, USER_B);
+        User ownerA = fixtures.createOwner(TENANT_A, "Internal API Test");
+        User ownerB = fixtures.createOwner(TENANT_B, "Internal API Test");
+        userA = ownerA.getId();
+        userB = ownerB.getId();
+        fixtures.createAgent(AGENT_A, ownerA, "Internal API Test");
+        fixtures.createAgent(AGENT_B, ownerA, "Internal API Test");
+        fixtures.createAgent(AGENT_C, ownerB, "Internal API Test");
+        fixtures.provision(AGENT_A, "sample_voice", "agent_test", "outbound");
     }
 
     @AfterEach
     void cleanCommittedFixtures() {
         // The concurrency test uses independent committed transactions.
         if (!TestTransaction.isActive()) {
-            jdbc.update("DELETE FROM voice_agent_platform.call_turns WHERE call_id IN (SELECT id FROM voice_agent_platform.call_logs WHERE tenant_id IN (?, ?))", TENANT_A, TENANT_B);
-            jdbc.update("DELETE FROM voice_agent_platform.call_logs WHERE tenant_id IN (?, ?)", TENANT_A, TENANT_B);
-            jdbc.update("DELETE FROM voice_agent_platform.agents WHERE id IN (?, ?, ?)", AGENT_A, AGENT_B, AGENT_C);
-            jdbc.update("DELETE FROM voice_agent_platform.users WHERE id IN (?, ?)", USER_A, USER_B);
-            jdbc.update("DELETE FROM voice_agent_platform.tenants WHERE id IN (?, ?)", TENANT_A, TENANT_B);
+            fixtures.removeTenants(List.of(TENANT_A, TENANT_B));
         }
+    }
+
+    @Test
+    void reservesOutboundCallOnceAndAcceptsUpdatesOnlyFromAssignedWorker() throws Exception {
+        String key = UUID.randomUUID().toString();
+        String jwt = tenantToken(userA);
+        MvcResult first = dial(jwt, key, AGENT_A, NUMBER_B).andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.tenantId").value(TENANT_A.toString()))
+                .andExpect(jsonPath("$.agentId").value(AGENT_A.toString()))
+                .andExpect(jsonPath("$.status").value("QUEUED")).andReturn();
+        String id = JSON.readTree(first.getResponse().getContentAsString()).get("callId").asString();
+        dial(jwt, key, AGENT_A, NUMBER_B).andExpect(status().isAccepted()).andExpect(jsonPath("$.callId").value(id));
+        dial(jwt, key, AGENT_A, NUMBER_C).andExpect(status().isConflict());
+        assertThat(callLogRepository.findPendingOutbound()).anyMatch(entry -> entry.getId().toString().equals(id)
+                && entry.getWorkerId().equals("outbound") && entry.getFromNumber().equals(NUMBER_A)
+                && JSON.readTree(entry.getRuntime()).path("providerAgentId").asString().equals("agent_test")
+                && JSON.readTree(entry.getRuntime()).path("agentName").asString().equals("Internal API Test"));
+        String token = "outbound-test-worker-token-01234567890";
+        String sid = newSid();
+        for (String lifecycle : new String[]{"IN_PROGRESS", "RINGING", "CONNECTED", "COMPLETED"}) {
+            String body = """
+                    {"callSid":"%s","status":"%s"}
+                    """.formatted(sid, lifecycle);
+            mockMvc.perform(patch(ENDPOINT + "/" + id).header("Authorization", "Bearer " + TOKEN_A)
+                    .contentType("application/json").content(body)).andExpect(status().isNotFound());
+            mockMvc.perform(patch(ENDPOINT + "/" + id).header("Authorization", "Bearer " + token)
+                    .contentType("application/json").content(body)).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.status").value(lifecycle));
+        }
+        dial(jwt, key, AGENT_A, NUMBER_B).andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.callId").value(id)).andExpect(jsonPath("$.callSid").value(sid));
+    }
+
+    @Test
+    void outboundRequiresUserAuthorizationAndPublishedTenantAgent() throws Exception {
+        String key = UUID.randomUUID().toString();
+        String jwt = tenantToken(userA);
+        dial(TOKEN_A, key, AGENT_A, NUMBER_B).andExpect(status().isUnauthorized());
+        dial(jwt, key, AGENT_C, NUMBER_B).andExpect(status().isNotFound());
+        dial(jwt, key, AGENT_B, NUMBER_B).andExpect(status().isServiceUnavailable());
+        dial(jwt, key, AGENT_A, "1234").andExpect(status().isBadRequest());
+        entityManager.find(Agent.class, AGENT_A).setStatus(AgentStatus.DRAFT);
+        dial(jwt, key, AGENT_A, NUMBER_B).andExpect(status().isConflict());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"FAILED", "BUSY", "CANCELED", "NO_ANSWER"})
+    void terminalOutboundCallbacksRecoverUnconfirmedDispatchAndIgnoreDelayedRinging(String terminal) throws Exception {
+        MvcResult result = dial(tenantToken(userA), UUID.randomUUID().toString(), AGENT_A, NUMBER_B)
+                .andExpect(status().isAccepted()).andReturn();
+        String id = JSON.readTree(result.getResponse().getContentAsString()).get("callId").asString();
+        String authorization = "Bearer outbound-test-worker-token-01234567890";
+        String unconfirmed = """
+                {"status":"IN_PROGRESS","failureReason":"TWILIO_DISPATCH_UNCONFIRMED"}
+                """;
+        mockMvc.perform(patch(ENDPOINT + "/" + id).header("Authorization", authorization)
+                .contentType("application/json").content(unconfirmed)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.failureReason").value("TWILIO_DISPATCH_UNCONFIRMED"));
+
+        String sid = newSid();
+        mockMvc.perform(patch(ENDPOINT + "/" + id).header("Authorization", authorization)
+                .contentType("application/json").content("""
+                        {"callSid":"%s","status":"%s","providerSequence":2}
+                        """.formatted(sid, terminal))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value(terminal)).andExpect(jsonPath("$.failureReason").isEmpty());
+        mockMvc.perform(patch(ENDPOINT + "/" + id).header("Authorization", authorization)
+                .contentType("application/json").content("""
+                        {"status":"RINGING","providerSequence":1}
+                        """)).andExpect(status().isOk()).andExpect(jsonPath("$.status").value(terminal));
+        mockMvc.perform(get(ENDPOINT + "/by-sid/" + sid).header("Authorization", authorization))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.callId").value(id));
+    }
+
+    private String tenantToken(UUID userId) {
+        return jwtService.generateToken(entityManager.find(User.class, userId));
+    }
+
+    private ResultActions dial(String token, String key, UUID agent, String number) throws Exception {
+        return mockMvc.perform(post("/api/v1/calls").header("Authorization", "Bearer " + token)
+                .header("Idempotency-Key", key).contentType("application/json")
+                .content("""
+                        {"agentId":"%s","toNumber":"%s","customerName":"Example"}
+                        """.formatted(agent, number)));
     }
 
     @Test
@@ -144,6 +245,7 @@ class InternalCallIntegrationTest extends PostgresIntegrationTest {
         entityManager.flush();
         entityManager.clear();
         Instant updatedAt = callLogRepository.findByCallSid(sid).orElseThrow().getUpdatedAt();
+        entityManager.flush();
         entityManager.clear();
 
         register(TOKEN_REPLICA, request.replace("anonymous", "+919999999999")
@@ -209,8 +311,11 @@ class InternalCallIntegrationTest extends PostgresIntegrationTest {
 
     @Test
     void rejectsRegistrationForUnavailableAgentsAndTenants() throws Exception {
-        jdbc.update("UPDATE voice_agent_platform.agents SET deleted_at = now() WHERE id = ?", AGENT_A);
-        jdbc.update("UPDATE voice_agent_platform.tenants SET status = 'SUSPENDED' WHERE id = ?", TENANT_B);
+        entityManager.find(Agent.class, AGENT_A).markDeleted();
+        entityManager.flush();
+        entityManager.createQuery("update Tenant t set t.status = :status where t.id = :id")
+                .setParameter("status", TenantStatus.SUSPENDED).setParameter("id", TENANT_B).executeUpdate();
+        entityManager.clear();
         String sid = newSid();
         register(TOKEN_A, body(sid, ACCOUNT, NUMBER_A)).andExpect(status().isForbidden());
         register(TOKEN_C, body(sid, ACCOUNT, NUMBER_C)).andExpect(status().isForbidden());
@@ -311,7 +416,8 @@ class InternalCallIntegrationTest extends PostgresIntegrationTest {
     @Test
     void callbacksAreOrderedScopedAndSurviveArchiving() throws Exception {
         UUID id = registeredCall();
-        jdbc.update("UPDATE voice_agent_platform.agents SET status = 'ARCHIVED' WHERE id = ?", AGENT_A);
+        entityManager.find(Agent.class, AGENT_A).setStatus(AgentStatus.ARCHIVED);
+        entityManager.flush();
         entityManager.clear();
         register(TOKEN_A, body(newSid(), ACCOUNT, NUMBER_A)).andExpect(status().isForbidden());
         String connected = """
@@ -337,7 +443,8 @@ class InternalCallIntegrationTest extends PostgresIntegrationTest {
         update(id, "invalid", "{}").andExpect(status().isUnauthorized());
         update(id, TOKEN_A, "{\"durationSeconds\":-1}").andExpect(status().isBadRequest());
         update(id, TOKEN_A, "{\"endedAt\":\"2025-12-31T00:00:00Z\"}").andExpect(status().isBadRequest());
-        jdbc.update("UPDATE voice_agent_platform.call_logs SET deleted_at = now() WHERE id = ?", id);
+        entityManager.find(CallLog.class, id).markDeleted();
+        entityManager.flush();
         entityManager.clear();
         update(id, TOKEN_A, "{}").andExpect(status().isNotFound());
     }
@@ -347,8 +454,9 @@ class InternalCallIntegrationTest extends PostgresIntegrationTest {
         UUID id = registeredCall();
         String other = newSid();
         register(TOKEN_A, body(other, ACCOUNT, NUMBER_A)).andExpect(status().isCreated());
-        jdbc.update("UPDATE voice_agent_platform.call_logs SET call_sid = null WHERE id = ?", id);
-        jdbc.update("UPDATE voice_agent_platform.agents SET status = 'DRAFT' WHERE id = ?", AGENT_A);
+        entityManager.find(CallLog.class, id).setCallSid(null);
+        entityManager.find(Agent.class, AGENT_A).setStatus(AgentStatus.DRAFT);
+        entityManager.flush();
         entityManager.clear();
         register(TOKEN_A, body(newSid(), ACCOUNT, NUMBER_A)).andExpect(status().isForbidden());
         update(id, TOKEN_A, "{\"callSid\":\"" + other + "\"}").andExpect(status().isConflict());
@@ -367,7 +475,8 @@ class InternalCallIntegrationTest extends PostgresIntegrationTest {
         ingest(id, path, "invalid", payload).andExpect(status().isUnauthorized());
         ingest(id, path, TOKEN_B, payload).andExpect(status().isNotFound());
         ingest(id, path, TOKEN_C, payload).andExpect(status().isNotFound());
-        jdbc.update("UPDATE voice_agent_platform.call_logs SET deleted_at = now() WHERE id = ?", id);
+        entityManager.find(CallLog.class, id).markDeleted();
+        entityManager.flush();
         entityManager.clear();
         ingest(id, path, TOKEN_A, payload).andExpect(status().isNotFound());
     }
@@ -432,8 +541,8 @@ class InternalCallIntegrationTest extends PostgresIntegrationTest {
                 .andExpect(jsonPath("$.id").value(response(first).get("id").asText()));
         ingest(id, "transcript-lines/1", TOKEN_A, "{\"role\":\"USER\",\"content\":\"Hello\"}")
                 .andExpect(status().isCreated());
-        assertThat(jdbc.queryForList("SELECT content FROM voice_agent_platform.call_transcript_lines WHERE call_id = ? ORDER BY seq",
-                String.class, id)).containsExactly("Hello", "Hi");
+        assertThat(lines.findAllByCallLog_IdAndCallLog_Tenant_IdAndCallLog_DeletedAtIsNullOrderBySeqAsc(id, TENANT_A))
+                .extracting(CallTranscriptLine::getContent).containsExactly("Hello", "Hi");
         ingest(id, path, TOKEN_A, payload.replace("Hi", "Different")).andExpect(status().isConflict());
         ingest(id, path, TOKEN_A, payload.replace("AGENT", "USER")).andExpect(status().isConflict());
         ingest(id, path, TOKEN_A, payload.replace("120", "130")).andExpect(status().isConflict());
@@ -480,28 +589,108 @@ class InternalCallIntegrationTest extends PostgresIntegrationTest {
         update(id, TOKEN_A, json).andExpect(status().isOk()).andExpect(jsonPath("$.callJsonStorageKey").value(storageRoot(id) + "call.json"));
         update(another, TOKEN_A, json).andExpect(status().isBadRequest());
         update(id, TOKEN_A, json.replace("private-calls", "wrong")).andExpect(status().isBadRequest());
-        jdbc.update("UPDATE voice_agent_platform.call_recordings SET deleted_at = now() WHERE recording_sid = ?", sid);
+        recordings.findByRecordingSid(sid).orElseThrow().markDeleted();
+        entityManager.flush();
         entityManager.clear();
         ingest(id, path, TOKEN_A, body).andExpect(status().isNotFound());
         verifyChildAccess(id, "recordings/" + second, recordingBody(id, second));
     }
 
-    private void createTenant(UUID tenantId, UUID userId) {
-        jdbc.update("""
-                INSERT INTO voice_agent_platform.tenants (id, business_name, status)
-                VALUES (?, 'Internal API Test', 'ACTIVE')
-                """, tenantId);
-        jdbc.update("""
-                INSERT INTO voice_agent_platform.users (id, tenant_id, full_name, email, password_hash, role)
-                VALUES (?, ?, 'Internal API Test', ?, 'test-password-hash', 'TENANT_ADMIN')
-                """, userId, tenantId, userId + "@example.test");
+    @Autowired private com.calling.agent_server.user.repository.UserRepository users;
+
+    @Test
+    void tenantAndSuperAdminHistoryIsScopedAndSoftDeleted() throws Exception {
+        UUID id = registeredCall();
+        String sid = "RE" + "a".repeat(32);
+        var result = ingest(id, "recordings/" + sid, TOKEN_A, recordingBody(id, sid)).andReturn();
+        String rid = response(result).get("recordingId").asText();
+        ingest(id, "transcript-lines/1", TOKEN_A, "{\"role\":\"USER\",\"content\":\"hello\"}");
+        ingest(id, "turns/1", TOKEN_A, "{\"responseSeconds\":1}");
+        update(id, TOKEN_A, "{\"status\":\"COMPLETED\",\"durationSeconds\":4}");
+        entityManager.flush();
+        String root = "Bearer " + jwtService.generateToken(users.saveAndFlush(User.createSuperAdmin(
+                "Root", UUID.randomUUID() + "@test.example", "unused")));
+        String admin = "Bearer " + jwtService.generateToken(users.findById(userA).orElseThrow());
+        String other = "Bearer " + jwtService.generateToken(users.findById(userB).orElseThrow());
+        String base = "/api/v1/calls";
+        String global = "/api/v1/admin/tenants/" + TENANT_A + "/calls";
+        for (String suffix : new String[]{"", "/summary", "/recordings", "/" + id, "/" + id + "/turns",
+                "/" + id + "/transcript-lines", "/" + id + "/transcript/download", "/" + id + "/recordings"}) {
+            mockMvc.perform(get(base + suffix).header("Authorization",admin)).andExpect(status().isOk());
+            mockMvc.perform(get(global + suffix).header("Authorization",root)).andExpect(status().isOk());
+            mockMvc.perform(get(global + suffix).header("Authorization",admin)).andExpect(status().isForbidden());
+        }
+        mockMvc.perform(get(base).param("size","1").param("agentId",AGENT_A.toString()).param("search","anonymous")
+                .param("fromDate","2026-01-01").param("toDate","2026-01-01").param("direction","INBOUND")
+                .param("status","COMPLETED").header("Authorization",admin)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(1));
+        mockMvc.perform(get(base).param("size","101").header("Authorization",admin)).andExpect(status().isBadRequest());
+        mockMvc.perform(get(base+"/summary").header("Authorization",admin)).andExpect(jsonPath("$.totalDurationSeconds").value(4));
+        String path = base+"/"+id+"/recordings/"+rid;
+        mockMvc.perform(get(path+"/playback").header("Authorization",other)).andExpect(status().isNotFound());
+        mockMvc.perform(get(path+"/playback").header("Authorization",admin)).andExpect(status().isServiceUnavailable());
+        mockMvc.perform(get(global.replace(TENANT_A.toString(),TENANT_B.toString())+"/"+id).header("Authorization",root))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete(path)
+                .header("Authorization",admin)).andExpect(status().isNoContent());
+        mockMvc.perform(get(path+"/playback").header("Authorization",admin)).andExpect(status().isNotFound());
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete(base+"/"+id)
+                .header("Authorization",admin)).andExpect(status().isNoContent());
+        entityManager.flush();
+        mockMvc.perform(get(base+"/"+id+"/turns").header("Authorization",admin)).andExpect(status().isNotFound());
+        mockMvc.perform(get(base+"/summary").header("Authorization",admin)).andExpect(jsonPath("$.totalCalls").value(0));
     }
 
-    private void createAgent(UUID agentId, UUID tenantId, UUID userId) {
-        jdbc.update("""
-                INSERT INTO voice_agent_platform.agents (id, tenant_id, title, system_prompt, opening_message, created_by, status)
-                VALUES (?, ?, 'Internal API Test', 'Test instructions', 'Hello', ?, 'PUBLISHED')
-                """, agentId, tenantId, userId);
+    @org.springframework.test.context.bean.override.mockito.MockitoSpyBean
+    private com.calling.agent_server.call.service.CallObjectStore objects;
+
+    @Test
+    void signsOnlyAuthorizedAvailableRecordings() throws Exception {
+        UUID id = registeredCall();
+        String sid = "RE" + "9".repeat(32);
+        String rid = response(ingest(id, "recordings/" + sid, TOKEN_A, recordingBody(id,sid))
+                .andExpect(status().isCreated()).andReturn()).get("recordingId").asText();
+        String url = "/api/v1/calls/" + id + "/recordings/" + rid + "/playback";
+        String key = storageRoot(id) + "recordings/" + sid + ".wav";
+        var admin = "Bearer " + jwtService.generateToken(users.findById(userA).orElseThrow());
+        try (var store = new com.calling.agent_server.call.service.CallObjectStore(
+                "https://storage.example.test/storage/v1/s3", "us-east-1", "test-access", "test-secret", 60)) {
+            org.mockito.Mockito.doReturn(store.playbackUrl("private-calls", key)).when(objects)
+                    .playbackUrl("private-calls", key);
+            org.mockito.Mockito.doReturn(60).when(objects).ttl();
+            var result = mockMvc.perform(get(url).header("Authorization",admin)).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.expiresIn").value(60)).andReturn();
+            String signed = response(result).path("url").asString();
+            assertThat(signed).startsWith("https://storage.example.test/storage/v1/s3/private-calls/" + key + "?")
+                    .contains("X-Amz-Signature=", "X-Amz-Expires=60").doesNotContain("test-secret");
+            mockMvc.perform(get(url.replace(id.toString(),registeredCall().toString())).header("Authorization",admin))
+                    .andExpect(status().isNotFound());
+            org.mockito.Mockito.verify(objects).playbackUrl("private-calls", key);
+        }
+    }
+
+    @Test
+    void archiveFallbackChecksOwnershipAndFiltersNonSpokenLines() throws Exception {
+        UUID id = registeredCall();
+        String key = storageRoot(id) + "call.json";
+        update(id, TOKEN_A, """
+                {"callJsonBucket":"private-calls","callJsonStorageKey":"%s"}
+                """.formatted(key)).andExpect(status().isOk());
+        var archive = JSON.readTree("""
+                {"tenantId":"%s","agentId":"%s","callId":"%s","transcript":[
+                    {"role":"user","text":"Hello"},{"role":"assistant","text":"Welcome"},
+                    {"role":"assistant","source":"clip","text":"intro"},{"role":"user","ignored":true,"text":"noise"}]}
+                """.formatted(TENANT_A, AGENT_A, id));
+        org.mockito.Mockito.doReturn(archive).when(objects).readArchive("private-calls", key);
+        String path = "/api/v1/calls/" + id + "/transcript/download";
+        String admin = "Bearer " + jwtService.generateToken(users.findById(userA).orElseThrow());
+        String other = "Bearer " + jwtService.generateToken(users.findById(userB).orElseThrow());
+        mockMvc.perform(get(path).header("Authorization",other)).andExpect(status().isNotFound());
+        var download = mockMvc.perform(get(path).header("Authorization",admin)).andExpect(status().isOk()).andReturn();
+        assertThat(download.getResponse().getContentAsString().lines().toList()).containsExactly("USER: Hello", "AGENT: Welcome");
+        org.mockito.Mockito.verify(objects).readArchive("private-calls", key);
+        org.mockito.Mockito.doReturn(JSON.readTree("{}")).when(objects).readArchive("private-calls", key);
+        mockMvc.perform(get(path).header("Authorization",admin)).andExpect(status().isBadGateway());
     }
 
     private String body(String sid, String account, String number) {
@@ -525,9 +714,8 @@ class InternalCallIntegrationTest extends PostgresIntegrationTest {
                 .header("Authorization", "Bearer " + token));
     }
 
-    private int count(String sid) {
-        return jdbc.queryForObject("SELECT count(*) FROM voice_agent_platform.call_logs WHERE call_sid = ?",
-                Integer.class, sid);
+    private long count(String sid) {
+        return callLogRepository.countByCallSid(sid);
     }
 
     private JsonNode response(MvcResult result) throws Exception {

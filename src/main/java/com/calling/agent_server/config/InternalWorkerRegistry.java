@@ -16,6 +16,7 @@ import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -24,8 +25,13 @@ public final class InternalWorkerRegistry implements OpaqueTokenIntrospector {
 
     public static final String CALL_AUTHORITY = "SCOPE_internal_calls";
     private final Map<String, Worker> workers;
+    private final Map<Assignment, OutboundProperties.Route> outboundRoutes;
 
     public InternalWorkerRegistry(InternalWorkerProperties properties) {
+        this(properties, new OutboundProperties(List.of()));
+    }
+
+    public InternalWorkerRegistry(InternalWorkerProperties properties, OutboundProperties outbound) {
         Map<String, Worker> configuredWorkers = new HashMap<>();
         Set<String> credentials = new HashSet<>();
         Map<RouteKey, Assignment> globalRoutes = new HashMap<>();
@@ -42,12 +48,13 @@ public final class InternalWorkerRegistry implements OpaqueTokenIntrospector {
             if (!credentials.add(HexFormat.of().formatHex(tokenDigest))) {
                 throw new IllegalArgumentException("Internal worker credentials must be unique");
             }
-            if (configured.routes() == null || configured.routes().isEmpty()) {
+            List<InboundRoute> inbound = configured.routes() == null ? List.of() : configured.routes();
+            if (inbound.isEmpty() && outbound.routes().stream().noneMatch(route -> configured.id().equals(route.workerId()))) {
                 throw new IllegalArgumentException("Each internal worker must have at least one inbound route");
             }
 
             Map<RouteKey, InboundRoute> routes = new HashMap<>();
-            for (InboundRoute route : configured.routes()) {
+            for (InboundRoute route : inbound) {
                 validateRoute(route);
                 RouteKey key = new RouteKey(route.twilioAccountSid(), route.calledNumber());
                 Assignment assignment = new Assignment(route.tenantId(), route.agentId());
@@ -62,6 +69,22 @@ public final class InternalWorkerRegistry implements OpaqueTokenIntrospector {
             configuredWorkers.put(configured.id(), new Worker(tokenDigest, Map.copyOf(routes)));
         }
         workers = Map.copyOf(configuredWorkers);
+        Map<Assignment, OutboundProperties.Route> routes = new HashMap<>();
+        for (var route : outbound.routes()) {
+            var url = route.workerUrl();
+            if (route.tenantId() == null || route.agentId() == null || route.workerId() == null
+                    || !workers.containsKey(route.workerId()) || route.callerNumber() == null
+                    || !route.callerNumber().matches("\\+[1-9][0-9]{1,14}") || url == null || url.getHost() == null
+                    || !Set.of("http", "https").contains(url.getScheme()) || url.getUserInfo() != null
+                    || url.getQuery() != null || url.getFragment() != null || url.getPort() > 65535
+                    || !url.getPath().matches("/?")) {
+                throw new IllegalArgumentException("Invalid outbound worker route");
+            }
+            if (routes.putIfAbsent(new Assignment(route.tenantId(), route.agentId()), route) != null) {
+                throw new IllegalArgumentException("Duplicate outbound route for tenant and agent");
+            }
+        }
+        outboundRoutes = Map.copyOf(routes);
     }
 
     @Override
@@ -89,9 +112,19 @@ public final class InternalWorkerRegistry implements OpaqueTokenIntrospector {
     }
 
     public Set<UUID> authorizedAgentIds(String workerId) {
-        return requireWorker(workerId).routes().values().stream()
-                .map(InboundRoute::agentId)
-                .collect(Collectors.toUnmodifiableSet());
+        Set<UUID> ids = requireWorker(workerId).routes().values().stream()
+                .map(InboundRoute::agentId).collect(Collectors.toSet());
+        outboundRoutes.values().stream().filter(route -> route.workerId().equals(workerId))
+                .map(OutboundProperties.Route::agentId).forEach(ids::add);
+        return ids;
+    }
+
+    public Optional<OutboundProperties.Route> outboundRoute(UUID tenantId, UUID agentId) {
+        return Optional.ofNullable(outboundRoutes.get(new Assignment(tenantId, agentId)));
+    }
+
+    public boolean hasOutboundRoutes() {
+        return !outboundRoutes.isEmpty();
     }
 
     public boolean hasAccess(String workerId, UUID tenantId, UUID agentId) {

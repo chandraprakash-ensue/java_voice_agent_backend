@@ -8,6 +8,8 @@ import java.util.Optional;
 import java.util.UUID;
 
 public interface CallTranscriptLineRepository extends JpaRepository<CallTranscriptLine, UUID> {
+    List<CallTranscriptLine> findByCallLog_IdAndSeqGreaterThanOrderBySeqAsc(UUID callId, int seq, org.springframework.data.domain.Pageable limit);
+
     Optional<CallTranscriptLine> findByCallLog_IdAndSeq(UUID callId, int seq);
 
 

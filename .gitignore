@@ -30,9 +30,8 @@ build/
 !**/src/test/**/build/
 
 ### VS Code ###
-.vscode/
 
 # Local secrets
 /local-secrets.properties
-.env
-.env.local
+config.bat
+node_modules
