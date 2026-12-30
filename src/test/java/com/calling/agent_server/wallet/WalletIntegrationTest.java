@@ -47,6 +47,7 @@ class WalletIntegrationTest extends PostgresIntegrationTest {
     private static final String SETTINGS = "/api/v1/admin/wallet/settings";
     private static final String PRICING = ADMIN_WALLET + "/pricing";
 
+    @Autowired private com.calling.agent_server.wallet.service.WalletService billing;
     @Autowired private MockMvc mvc;
     @Autowired private CallFixtures fixtures;
     @Autowired private EntityManager entities;
@@ -88,6 +89,7 @@ class WalletIntegrationTest extends PostgresIntegrationTest {
 
     @AfterEach
     void cleanup() {
+        org.springframework.security.core.context.SecurityContextHolder.clearContext();
         transaction.executeWithoutResult(status -> {
             entities.createQuery("delete from TenantPricing p where p.tenantId = :tenant")
                     .setParameter("tenant", TENANT).executeUpdate();
@@ -101,7 +103,13 @@ class WalletIntegrationTest extends PostgresIntegrationTest {
                     .setParameter("tenant", TENANT).executeUpdate();
             entities.createQuery("delete from Wallet w where w.tenantId = :tenant")
                     .setParameter("tenant", TENANT).executeUpdate();
+            entities.createQuery("delete from CallTranscriptLine l where l.callLog.tenant.id = :tenant")
+                    .setParameter("tenant", TENANT).executeUpdate();
             fixtures.removeTenants(List.of(TENANT, otherTenant));
+            entities.createQuery("delete from CreditPlanRevision r where r.plan.createdBy.id = :id")
+                    .setParameter("id", rootId).executeUpdate();
+            entities.createQuery("delete from CreditPlan p where p.createdBy.id = :id")
+                    .setParameter("id", rootId).executeUpdate();
             users.deleteById(rootId);
         });
     }
@@ -109,9 +117,8 @@ class WalletIntegrationTest extends PostgresIntegrationTest {
     @Test
     void adminWalletReadsAreScopedAndIncludeEffectivePricingAndHolds() throws Exception {
         String unfunded = "/api/v1/admin/tenants/" + otherTenant + "/wallet";
-        credit(root, "payment-1", 500).andExpect(status().isOk());
-        mvc.perform(put(PRICING).header("Authorization", root).contentType("application/json")
-                .content("{\"ratePerMinuteMinor\":35,\"maxCallSeconds\":120}")).andExpect(status().isOk());
+        fund("payment-1", 500);
+        billing.saveTenantPricing(rootAuth(), TENANT, 35, 120);
         UUID call = reserve("priced");
         mvc.perform(get(ADMIN_WALLET).header("Authorization", root)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.balanceMinor").value(500))
@@ -137,9 +144,9 @@ class WalletIntegrationTest extends PostgresIntegrationTest {
 
     @Test
     void paymentReferencesAndCreditingActorAreAdminOnly() throws Exception {
-        credit(root, "invoice-1", 500).andExpect(status().isOk());
-        credit(root, "invoice-1", 500).andExpect(status().isOk());
-        credit(root, "invoice-2", 250).andExpect(status().isOk());
+        fund("invoice-1", 500);
+        fund("invoice-1", 500);
+        fund("invoice-2", 250);
         String ledger = ADMIN_WALLET + "/transactions";
         mvc.perform(get(ledger).param("size", "1").header("Authorization", root))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(2))
@@ -176,14 +183,15 @@ class WalletIntegrationTest extends PostgresIntegrationTest {
 
     @Test
     void concurrentManualRetriesAndCallHoldPreserveTheBalance() throws Exception {
-        credit(root, "initial", 100).andExpect(status().isOk());
+        fund("initial", 100);
         var gate = new CountDownLatch(1);
         var executor = Executors.newFixedThreadPool(3);
         try {
             var call = executor.submit(() -> { gate.await(); return reserve("simultaneous"); });
             var credits = List.of("receipt", "receipt").stream().map(key -> executor.submit(() -> {
                 gate.await();
-                return credit(root, key, 50).andExpect(status().isOk());
+                fund(key, 50);
+                return null;
             })).toList();
             gate.countDown();
             UUID id = call.get(20, TimeUnit.SECONDS);
@@ -202,36 +210,47 @@ class WalletIntegrationTest extends PostgresIntegrationTest {
     }
 
     @Test
-    void onlySuperAdminsCanChangeSettingsAndFundingLocksCurrency() throws Exception {
-        settings(root, true, "INR", 101, 60).andExpect(status().isOk());
-        settings(admin, true, "INR", 200, 60).andExpect(status().isForbidden());
+    void walletManagementIsReadOnlyExceptForOneTrialDecision() throws Exception {
+        mvc.perform(put(SETTINGS).header("Authorization", root)).andExpect(status().isForbidden());
+        mvc.perform(put(PRICING).header("Authorization", root)).andExpect(status().isForbidden());
+        mvc.perform(delete(PRICING).header("Authorization", root)).andExpect(status().isForbidden());
+        mvc.perform(post(CREDIT).header("Authorization", root)).andExpect(status().isForbidden());
         mvc.perform(get(SETTINGS).header("Authorization", admin)).andExpect(status().isForbidden());
-        settings(root, true, "ZZZ", 200, 60).andExpect(status().isBadRequest());
-        settings(root, true, "INR", 0, 60).andExpect(status().isBadRequest());
-        settings(root, true, "INR", 100, 14401).andExpect(status().isBadRequest());
-        credit(root, "fund", 1000).andExpect(status().isOk());
-        settings(root, true, "USD", 100, 60).andExpect(status().isConflict());
-        mvc.perform(get(SETTINGS).header("Authorization", root)).andExpect(status().isOk())
-                .andExpect(jsonPath("$.currencyLocked").value(true)).andExpect(jsonPath("$.currency").value("INR"));
+        String url = ADMIN_WALLET + "/trial-review";
+        mvc.perform(post(url).header("Authorization", root).contentType("application/json")
+                .content("{\"decision\":\"APPROVED\"}")).andExpect(status().isConflict());
+        transaction.executeWithoutResult(status -> {
+            var owner = users.findAllUserByTenant_Id(TENANT).get(0);
+            owner.verifyEmail();
+            owner.verifyPhone();
+        });
+        mvc.perform(post(url).header("Authorization", admin)).andExpect(status().isForbidden());
+        for (int i = 0; i < 2; i++) {
+            mvc.perform(post(url).header("Authorization", root).contentType("application/json")
+                    .content("{\"decision\":\"APPROVED\"}")).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.balanceMinor").value(1000));
+        }
+        mvc.perform(post(url).header("Authorization", root).contentType("application/json")
+                .content("{\"decision\":\"REJECTED\"}")).andExpect(status().isConflict());
+        balance(admin).andExpect(jsonPath("$.trialStatus").value("APPROVED"));
+        balance(other).andExpect(jsonPath("$.balanceMinor").value(0));
+        mvc.perform(get(WALLET + "/transactions").header("Authorization", admin))
+                .andExpect(jsonPath("$.totalElements").value(1)).andExpect(jsonPath("$.content[0].source").value("TRIAL"));
     }
 
     @Test
     void tenantOverridesRespectIsolationAndOpenHoldsKeepTheirOriginalTerms() throws Exception {
-        settings(root, true, "INR", 101, 60).andExpect(status().isOk());
-        credit(root, "fund", 1000).andExpect(status().isOk());
+        settings(true, "INR", 101, 60);
+        fund("fund", 1000);
         UUID original = reserve("first");
-        var body = "{\"ratePerMinuteMinor\":200,\"maxCallSeconds\":90}";
-        mvc.perform(put(PRICING).header("Authorization", admin).contentType("application/json").content(body))
-                .andExpect(status().isForbidden());
-        mvc.perform(put(PRICING).header("Authorization", root).contentType("application/json").content(body))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.overridden").value(true));
+        mvc.perform(put(PRICING).header("Authorization", admin)).andExpect(status().isForbidden());
+        billing.saveTenantPricing(rootAuth(), TENANT, 200, 90);
         balance(admin).andExpect(jsonPath("$.maxCallCostMinor").value(300));
         balance(other).andExpect(jsonPath("$.maxCallCostMinor").value(101));
         UUID next = reserve("second");
         assertThat(calls.findPendingOutbound()).anyMatch(c -> c.getId().equals(next) && c.getMaxDurationSeconds() == 90);
-        settings(root, true, "INR", 400, 60).andExpect(status().isOk());
-        mvc.perform(delete(PRICING).header("Authorization", root)).andExpect(status().isOk())
-                .andExpect(jsonPath("$.overridden").value(false)).andExpect(jsonPath("$.ratePerMinuteMinor").value(400));
+        settings(true, "INR", 400, 60);
+        billing.resetTenantPricing(rootAuth(), TENANT);
         update(original, "{\"status\":\"COMPLETED\",\"durationSeconds\":60}");
         update(next, "{\"status\":\"COMPLETED\",\"durationSeconds\":60}");
         balance(admin).andExpect(jsonPath("$.balanceMinor").value(699)).andExpect(jsonPath("$.reservedMinor").value(0));
@@ -239,11 +258,11 @@ class WalletIntegrationTest extends PostgresIntegrationTest {
 
     @Test
     void disabledBillingStillSettlesExistingReservations() throws Exception {
-        settings(root, true, "INR", 101, 60).andExpect(status().isOk());
-        credit(root, "fund", 1000).andExpect(status().isOk());
+        settings(true, "INR", 101, 60);
+        fund("fund", 1000);
         UUID id = reserve("billed");
-        settings(root, false, "INR", 101, 60).andExpect(status().isOk());
-        credit(root, "more", 100).andExpect(status().isServiceUnavailable());
+        settings(false, "INR", 101, 60);
+        org.junit.jupiter.api.Assertions.assertThrows(org.springframework.web.server.ResponseStatusException.class, () -> fund("more", 100));
         dial("paused").andExpect(status().isServiceUnavailable());
         assertThat(calls.countByTenant_Id(TENANT)).isOne();
         assertThat(reserve("billed")).isEqualTo(id);
@@ -251,31 +270,32 @@ class WalletIntegrationTest extends PostgresIntegrationTest {
         balance(admin).andExpect(jsonPath("$.balanceMinor").value(899)).andExpect(jsonPath("$.reservedMinor").value(0));
     }
 
-    private ResultActions settings(String token, boolean enabled, String currency, int rate, int seconds) throws Exception {
-        return mvc.perform(put(SETTINGS).header("Authorization", token).contentType("application/json").content("""
-                {"enabled":%s,"currency":"%s","ratePerMinuteMinor":%d,"maxCallSeconds":%d}
-                """.formatted(enabled, currency, rate, seconds)));
+    private org.springframework.security.core.Authentication rootAuth() {
+        var auth = new org.springframework.security.authentication.UsernamePasswordAuthenticationToken(
+                rootId.toString(), null, org.springframework.security.core.authority.AuthorityUtils.createAuthorityList("ROLE_SUPER_ADMIN"));
+        org.springframework.security.core.context.SecurityContextHolder.getContext().setAuthentication(auth);
+        return auth;
+    }
+
+    private void settings(boolean enabled, String currency, int rate, int seconds) {
+        billing.saveSettings(rootAuth(), enabled, currency, rate, seconds);
     }
 
     @Test
-    void creditIsIdempotentAndRestrictedToSuperAdmins() throws Exception {
-        credit(admin, "fund", 1000).andExpect(status().isForbidden());
-        credit(root, "fund", 0).andExpect(status().isBadRequest());
-        mvc.perform(post(CREDIT).header("Authorization", root).header("Idempotency-Key", "fraction")
-                .contentType("application/json").content("{\"amountMinor\":1.5}")).andExpect(status().isBadRequest());
-        credit(root, "fund", 1000).andExpect(status().isOk()).andExpect(jsonPath("$.availableMinor").value(1000));
-        credit(root, "fund", 1000).andExpect(status().isOk()).andExpect(jsonPath("$.balanceMinor").value(1000));
-        credit(root, "fund", 2000).andExpect(status().isConflict());
-        balance(other).andExpect(jsonPath("$.balanceMinor").value(0));
-        mvc.perform(get(WALLET + "/transactions").header("Authorization", other))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(0));
-        mvc.perform(get(WALLET).header("Authorization", root)).andExpect(status().isForbidden());
+    void manualFundingIsInternalAndIdempotent() throws Exception {
         mvc.perform(get(WALLET)).andExpect(status().isUnauthorized());
+        fund("fund", 1000);
+        fund("fund", 1000);
+        org.junit.jupiter.api.Assertions.assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                () -> fund("fund", 2000));
+        balance(admin).andExpect(jsonPath("$.balanceMinor").value(1000));
+        balance(other).andExpect(jsonPath("$.balanceMinor").value(0));
+        mvc.perform(get(WALLET).header("Authorization", root)).andExpect(status().isForbidden());
     }
 
     @Test
     void insufficientFundsRollBackTheEntireReservation() throws Exception {
-        credit(root, "fund", 99).andExpect(status().isOk());
+        fund("fund", 99);
         dial("test").andExpect(status().isPaymentRequired());
         assertThat(calls.countByTenant_Id(TENANT)).isZero();
         balance(admin).andExpect(jsonPath("$.reservedMinor").value(0));
@@ -283,8 +303,8 @@ class WalletIntegrationTest extends PostgresIntegrationTest {
 
     @Test
     void repeatDialAndTerminalCallbacksSettleOnlyOnce() throws Exception {
-        settings(root, true, "INR", 101, 60).andExpect(status().isOk());
-        credit(root, "fund", 1000).andExpect(status().isOk());
+        settings(true, "INR", 101, 60);
+        fund("fund", 1000);
         UUID id = reserve("test");
         assertThat(reserve("test")).isEqualTo(id);
         assertThat(calls.findPendingOutbound()).anyMatch(c -> c.getId().equals(id) && c.getMaxDurationSeconds() == 60);
@@ -303,8 +323,8 @@ class WalletIntegrationTest extends PostgresIntegrationTest {
 
     @Test
     void unansweredCallsReleaseTheHoldAndChargesAreCapped() throws Exception {
-        settings(root, true, "INR", 101, 60).andExpect(status().isOk());
-        credit(root, "fund", 101).andExpect(status().isOk());
+        settings(true, "INR", 101, 60);
+        fund("fund", 101);
         UUID first = reserve("first");
         update(first, "{\"status\":\"NO_ANSWER\"}");
         balance(admin).andExpect(jsonPath("$.availableMinor").value(101));
@@ -315,7 +335,7 @@ class WalletIntegrationTest extends PostgresIntegrationTest {
 
     @Test
     void concurrentCallsCannotSpendTheSameFunds() throws Exception {
-        credit(root, "fund", 100).andExpect(status().isOk());
+        fund("fund", 100);
         var gate = new CountDownLatch(1);
         var executor = Executors.newFixedThreadPool(2);
         try {
@@ -348,7 +368,7 @@ class WalletIntegrationTest extends PostgresIntegrationTest {
 
     @Test
     void roundsOnceToCentsAndCapsOverrunsAtTheSavedLimit() throws Exception {
-        credit(root, "fund", 500).andExpect(status().isOk());
+        fund("fund", 500);
         UUID partial = reserve("partial");
         assertThat(calls.findPendingOutbound()).anyMatch(c -> c.getId().equals(partial)
                 && c.getMaxDurationSeconds() == 300);
@@ -365,7 +385,7 @@ class WalletIntegrationTest extends PostgresIntegrationTest {
 
     @Test
     void missingFinalCallbackKeepsFundsUntilVerifiedDurationIsReplayed() throws Exception {
-        credit(root, "fund", 100).andExpect(status().isOk());
+        fund("fund", 100);
         UUID id = reserve("recover");
         update(id, "{\"status\":\"IN_PROGRESS\",\"failureReason\":\"TWILIO_DISPATCH_UNCONFIRMED\"}");
         assertThat(reserve("recover")).isEqualTo(id);
@@ -387,7 +407,7 @@ class WalletIntegrationTest extends PostgresIntegrationTest {
 
     @Test
     void concurrentHoldsAndDuplicateSettlementsRemainIndependent() throws Exception {
-        credit(root, "fund", 200).andExpect(status().isOk());
+        fund("fund", 200);
         var gate = new CountDownLatch(1);
         var executor = Executors.newFixedThreadPool(3);
         try {
@@ -417,13 +437,75 @@ class WalletIntegrationTest extends PostgresIntegrationTest {
         }
     }
 
+    @Test
+    void publishedBasicPlanAndOutboundHistoryReconcileWithTheDefaultWalletRate() throws Exception {
+        String plans = "/api/v1/admin/plans";
+        var draft = mvc.perform(post(plans).header("Authorization", root).contentType("application/json")
+                .content("""
+                        {"name":"Basic","description":"Test package","currency":"USD",
+                         "priceMinor":500,"credits":100,"walletCreditMinor":500,"featured":false}
+                        """)).andExpect(status().isCreated()).andReturn();
+        String planId = JsonMapper.builder().build().readTree(draft.getResponse().getContentAsString())
+                .path("id").asString();
+        mvc.perform(patch(plans + "/" + planId).header("Authorization", root).contentType("application/json")
+                .content("{\"version\":0,\"status\":\"PUBLISHED\"}")).andExpect(status().isOk());
+        mvc.perform(get("/api/v1/plans/" + planId).header("Authorization", admin))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.ratePerMinuteMinor").value(20))
+                .andExpect(jsonPath("$.maxCallSeconds").value(300));
+        balance(admin).andExpect(jsonPath("$.balanceMinor").value(0));
+        fund("test-payment", 500);
+
+        UUID id = reserve("basic-38s");
+        assertThat(reserve("basic-38s")).isEqualTo(id);
+        balance(admin).andExpect(jsonPath("$.reservedMinor").value(100))
+                .andExpect(jsonPath("$.availableMinor").value(400));
+        String workerPath = "/api/v1/internal/calls/" + id;
+        update(id, "{\"status\":\"CONNECTED\"}");
+        mvc.perform(put(workerPath + "/turns/1").header("Authorization", "Bearer " + WORKER_TOKEN)
+                .contentType("application/json").content("{\"userText\":\"Hello\",\"agentText\":\"Welcome\"}"))
+                .andExpect(status().is2xxSuccessful());
+        mvc.perform(put(workerPath + "/transcript-lines/1").header("Authorization", "Bearer " + WORKER_TOKEN)
+                .contentType("application/json").content("{\"role\":\"USER\",\"content\":\"Hello\"}"))
+                .andExpect(status().is2xxSuccessful());
+        String completed = "{\"status\":\"COMPLETED\",\"durationSeconds\":38}";
+        update(id, completed);
+        update(id, completed);
+
+        String history = "/api/v1/calls/" + id;
+        mvc.perform(get(history).header("Authorization", admin)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.call.status").value("COMPLETED"))
+                .andExpect(jsonPath("$.call.durationSeconds").value(38))
+                .andExpect(jsonPath("$.call.chargedMinor").value(13))
+                .andExpect(jsonPath("$.call.heldMinor").value(100));
+        mvc.perform(get("/api/v1/admin/tenants/" + TENANT + "/calls/" + id).header("Authorization", root))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.call.chargedMinor").value(13))
+                .andExpect(jsonPath("$.call.currency").value("USD"));
+        mvc.perform(get(history + "/turns").header("Authorization", admin)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.content[0].agentText").value("Welcome"));
+        mvc.perform(get(history + "/transcript-lines").header("Authorization", admin)).andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].content").value("Hello"));
+        mvc.perform(get(history + "/transcript-lines").header("Authorization", other))
+                .andExpect(status().isNotFound());
+        balance(admin).andExpect(jsonPath("$.balanceMinor").value(487))
+                .andExpect(jsonPath("$.reservedMinor").value(0));
+        mvc.perform(get(WALLET + "/transactions").header("Authorization", admin))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(4))
+                .andExpect(jsonPath("$.content[?(@.kind=='CHARGE')].callId").value(id.toString()))
+                .andExpect(jsonPath("$.content[?(@.kind=='CHARGE')].amountMinor").value(13))
+                .andExpect(jsonPath("$.content[?(@.kind=='RELEASE')].amountMinor").value(87));
+
+        update(reserve("basic-60s"), "{\"status\":\"COMPLETED\",\"durationSeconds\":60}");
+        update(reserve("basic-unanswered"), "{\"status\":\"NO_ANSWER\"}");
+        balance(admin).andExpect(jsonPath("$.availableMinor").value(467))
+                .andExpect(jsonPath("$.reservedMinor").value(0));
+    }
+
     private String bearer(User user) {
         return "Bearer " + jwt.generateToken(user);
     }
 
-    private ResultActions credit(String token, String key, long amount) throws Exception {
-        return mvc.perform(post(CREDIT).header("Authorization", token).header("Idempotency-Key", key)
-                .contentType("application/json").content("{\"amountMinor\":" + amount + "}"));
+    private void fund(String key, long amount) {
+        billing.credit(rootAuth(), TENANT, key, amount);
     }
 
     private ResultActions balance(String token) throws Exception {

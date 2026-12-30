@@ -81,7 +81,7 @@ public class PlanService {
         }
         CreditPlan plan = new CreditPlan(request.currency(), actor);
         plan.update(request.name(), request.description(), request.priceMinor().longValueExact(),
-                request.credits().longValueExact(), request.walletCreditMinor().longValueExact(),
+                request.agentLimit() == null ? 1 : request.agentLimit(),
                 request.ratePerMinuteMinor() == null ? defaults.getRatePerMinuteMinor() : request.ratePerMinuteMinor().longValueExact(),
                 request.maxCallSeconds() == null ? defaults.getMaxCallSeconds() : request.maxCallSeconds().intValueExact(),
                 Boolean.TRUE.equals(request.featured()), PlanStatus.DRAFT, actor);
@@ -100,12 +100,18 @@ public class PlanService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Create a new plan to change currency");
         }
         PlanStatus status = Objects.requireNonNullElse(request.status(), plan.getStatus());
+        if (plan.isStarter() && (request.priceMinor() != null || request.agentLimit() != null
+                || request.ratePerMinuteMinor() != null || request.maxCallSeconds() != null)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Free plan terms are fixed");
+        }
+        if (plan.isStarter() && status != PlanStatus.PUBLISHED) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "The default plan must stay published");
+        }
         if (status == PlanStatus.PUBLISHED) requireCurrency(plan.getCurrency());
         plan.update(Objects.requireNonNullElse(request.name(), plan.getName()),
                 Objects.requireNonNullElse(request.description(), plan.getDescription()),
                 request.priceMinor() == null ? plan.getPriceMinor() : request.priceMinor().longValueExact(),
-                request.credits() == null ? plan.getCredits() : request.credits().longValueExact(),
-                request.walletCreditMinor() == null ? plan.getWalletCreditMinor() : request.walletCreditMinor().longValueExact(),
+                request.agentLimit() == null ? plan.getAgentLimit() : request.agentLimit(),
                 request.ratePerMinuteMinor() == null ? plan.getRatePerMinuteMinor() : request.ratePerMinuteMinor().longValueExact(),
                 request.maxCallSeconds() == null ? plan.getMaxCallSeconds() : request.maxCallSeconds().intValueExact(),
                 Objects.requireNonNullElse(request.featured(), plan.isFeatured()), status, actor);
@@ -140,7 +146,7 @@ public class PlanService {
 
     private String tenantCurrency(Authentication authentication) {
         var tenant = account(authentication, Role.TENANT_ADMIN).getTenant();
-        if (tenant == null || tenant.getStatus() != TenantStatus.ACTIVE) {
+        if (tenant == null || tenant.getStatus() != TenantStatus.ACTIVE && tenant.getStatus() != TenantStatus.PENDING_VERIFICATION) {
             throw new AccessDeniedException("Inactive tenant");
         }
         return wallets.findById(tenant.getId()).map(Wallet::getCurrency)

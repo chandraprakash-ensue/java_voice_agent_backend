@@ -5,9 +5,6 @@ import com.calling.agent_server.config.OpenApiConfig;
 import com.calling.agent_server.wallet.dto.WalletPricingResponse;
 import com.calling.agent_server.wallet.dto.WalletBalanceResponse;
 import com.calling.agent_server.wallet.dto.WalletTransactionResponse;
-import com.calling.agent_server.wallet.dto.WalletSettingsRequest;
-import com.calling.agent_server.wallet.dto.TenantPricingRequest;
-import com.calling.agent_server.wallet.dto.WalletCreditRequest;
 import com.calling.agent_server.wallet.service.WalletService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
@@ -36,16 +33,6 @@ public class WalletController {
     @Operation(summary = "Read default wallet settings and currency lock")
     public WalletPricingResponse settings(Authentication authentication) {
         return wallet.settings(authentication, null);
-    }
-
-    @PutMapping("/admin/wallet/settings")
-    @PreAuthorize("hasRole('SUPER_ADMIN')")
-    @Operation(summary = "Set billing, currency and default outbound pricing",
-            description = "Rates use minor units per minute. Disabling billing pauses new outbound calls and credits. Existing holds keep their original terms.")
-    @ApiResponse(responseCode = "409", description = "Existing wallets prevent a currency change")
-    public WalletPricingResponse saveSettings(Authentication authentication, @Valid @RequestBody WalletSettingsRequest request) {
-        return wallet.saveSettings(authentication, request.enabled(), request.currency(),
-                request.ratePerMinuteMinor().longValueExact(), request.maxCallSeconds().intValueExact());
     }
 
     @GetMapping("/admin/tenants/{tenantId}/wallet")
@@ -80,22 +67,6 @@ public class WalletController {
         return wallet.settings(authentication, tenantId);
     }
 
-    @PutMapping("/admin/tenants/{tenantId}/wallet/pricing")
-    @PreAuthorize("hasRole('SUPER_ADMIN')")
-    @Operation(summary = "Override rate and call limit for a tenant in the platform currency")
-    public WalletPricingResponse saveTenantPricing(Authentication authentication, @PathVariable UUID tenantId,
-                                                    @Valid @RequestBody TenantPricingRequest request) {
-        return wallet.saveTenantPricing(authentication, tenantId, request.ratePerMinuteMinor().longValueExact(),
-                request.maxCallSeconds().intValueExact());
-    }
-
-    @DeleteMapping("/admin/tenants/{tenantId}/wallet/pricing")
-    @PreAuthorize("hasRole('SUPER_ADMIN')")
-    @Operation(summary = "Restore platform pricing for a tenant")
-    public WalletPricingResponse resetTenantPricing(Authentication authentication, @PathVariable UUID tenantId) {
-        return wallet.resetTenantPricing(authentication, tenantId);
-    }
-
     @GetMapping("/wallet")
     @PreAuthorize("hasRole('TENANT_ADMIN')")
     @Operation(summary = "Get the tenant's wallet balance, funds on hold and outbound pricing")
@@ -111,17 +82,15 @@ public class WalletController {
         return wallet.transactions(authentication, page, size);
     }
 
-    @PostMapping("/admin/tenants/{tenantId}/wallet/credits")
+    @PostMapping("/admin/tenants/{tenantId}/wallet/trial-review")
     @PreAuthorize("hasRole('SUPER_ADMIN')")
-    @Operation(summary = "Record a manual credit for a tenant", description = """
-            Use only for funds confirmed outside the platform. Amounts are in the currency's smallest unit.
-            Reuse the same Idempotency-Key and amount for retries of the same credit.
-            """)
-    @ApiResponse(responseCode = "200", description = "Credit recorded or already applied", useReturnTypeSchema = true)
-    @ApiResponse(responseCode = "409", description = "Credit conflicts with a previous entry or configured balance limit")
-    @ApiResponse(responseCode = "503", description = "Wallet funding disabled")
-    public WalletBalanceResponse credit(Authentication authentication, @PathVariable UUID tenantId,
-            @RequestHeader("Idempotency-Key") String key, @Valid @RequestBody WalletCreditRequest request) {
-        return wallet.credit(authentication, tenantId, key, request.amountMinor().longValueExact());
+    @Operation(summary = "Approve or reject the one-time USD 10 trial")
+    public WalletBalanceResponse reviewTrial(Authentication authentication, @PathVariable UUID tenantId,
+            @Valid @RequestBody TrialDecision request) {
+        return wallet.reviewTrial(authentication, tenantId,
+                com.calling.agent_server.tenant.enums.ReviewStatus.valueOf(request.decision()));
     }
+
+    public record TrialDecision(@jakarta.validation.constraints.NotNull
+            @jakarta.validation.constraints.Pattern(regexp = "APPROVED|REJECTED") String decision) {}
 }

@@ -10,8 +10,7 @@ public record CreatePlanRequest(
         @NotBlank @Size(min = 1, max = 240) String description,
         @NotNull @Pattern(regexp = "[A-Z]{3}") String currency,
         @NotNull @Positive @Digits(integer = 16, fraction = 0) @Max(WalletService.MAX_BALANCE_MINOR) BigDecimal priceMinor,
-        @NotNull @Positive @Digits(integer = 16, fraction = 0) @Max(WalletService.MAX_BALANCE_MINOR) BigDecimal credits,
-        @NotNull @Positive @Digits(integer = 16, fraction = 0) @Max(WalletService.MAX_BALANCE_MINOR) BigDecimal walletCreditMinor,
+        @Min(1) @Max(10000) Integer agentLimit,
         @Positive @Digits(integer = 10, fraction = 0) @Max(1_000_000_000) BigDecimal ratePerMinuteMinor,
         @Positive @Digits(integer = 5, fraction = 0) @Max(14400) BigDecimal maxCallSeconds,
         Boolean featured

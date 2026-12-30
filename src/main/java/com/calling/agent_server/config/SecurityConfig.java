@@ -129,6 +129,8 @@ public class SecurityConfig {
                                 "/actuator/prometheus"
                         ).permitAll()
 
+                        .requestMatchers(HttpMethod.POST, "/api/v1/auth/verification/*/send",
+                                "/api/v1/auth/verification/*/confirm").hasRole("TENANT_ADMIN")
                         .requestMatchers(HttpMethod.GET, "/api/v1/calls", "/api/v1/calls/**").hasRole("TENANT_ADMIN")
                         .requestMatchers(HttpMethod.POST, "/api/v1/calls").hasRole("TENANT_ADMIN")
                         .requestMatchers(HttpMethod.GET, "/api/v1/plans", "/api/v1/plans/*").hasRole("TENANT_ADMIN")
@@ -136,12 +138,10 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.POST, "/api/v1/admin/plans").hasRole("SUPER_ADMIN")
                         .requestMatchers(HttpMethod.PATCH, "/api/v1/admin/plans/*").hasRole("SUPER_ADMIN")
                         .requestMatchers(HttpMethod.GET, "/api/v1/wallet", "/api/v1/wallet/transactions").hasRole("TENANT_ADMIN")
-                        .requestMatchers(HttpMethod.POST, "/api/v1/admin/tenants/*/wallet/credits").hasRole("SUPER_ADMIN")
+                        .requestMatchers(HttpMethod.POST, "/api/v1/admin/tenants/*/wallet/trial-review").hasRole("SUPER_ADMIN")
                         .requestMatchers(HttpMethod.GET, "/api/v1/admin/wallet/settings",
                                 "/api/v1/admin/tenants/*/wallet", "/api/v1/admin/tenants/*/wallet/transactions",
                                 "/api/v1/admin/tenants/*/wallet/pricing").hasRole("SUPER_ADMIN")
-                        .requestMatchers(HttpMethod.PUT, "/api/v1/admin/wallet/settings", "/api/v1/admin/tenants/*/wallet/pricing").hasRole("SUPER_ADMIN")
-                        .requestMatchers(HttpMethod.DELETE, "/api/v1/admin/tenants/*/wallet/pricing").hasRole("SUPER_ADMIN")
                         .requestMatchers(HttpMethod.DELETE, "/api/v1/calls/*", "/api/v1/calls/*/recordings/*").hasRole("TENANT_ADMIN")
                         .requestMatchers(HttpMethod.GET, "/api/v1/admin/tenants/*/calls", "/api/v1/admin/tenants/*/calls/**").hasRole("SUPER_ADMIN")
                         .anyRequest().denyAll();

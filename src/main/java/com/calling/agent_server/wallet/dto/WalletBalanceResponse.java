@@ -8,6 +8,11 @@ public record WalletBalanceResponse(
         long availableMinor,
         Long ratePerMinuteMinor,
         Integer maxCallSeconds,
-        Long maxCallCostMinor
+        Long maxCallCostMinor,
+        String planName,
+        String trialStatus,
+        Integer agentLimit,
+        String reviewStatus,
+        String tenantStatus
 ) {
 }

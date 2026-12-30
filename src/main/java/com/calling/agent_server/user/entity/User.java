@@ -118,6 +118,9 @@ public class User {
         return role;
     }
 
+    public void verifyEmail() { emailVerifiedAt = Instant.now(); }
+    public void verifyPhone() { phoneVerifiedAt = Instant.now(); }
+
     public Instant getEmailVerifiedAt() {
         return emailVerifiedAt;
     }

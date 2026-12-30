@@ -36,6 +36,7 @@ import java.util.UUID;
 
 @Service
 public class AuthService {
+    private final com.calling.agent_server.plan.repository.CreditPlanRepository plans;
     private final TenantRepository tenantRepository;
     private final UserRepository userRepository;
     private final PasswordEncoder passwordEncoder;
@@ -48,6 +49,7 @@ public class AuthService {
 
     // constructor injection
     public AuthService(
+            com.calling.agent_server.plan.repository.CreditPlanRepository plans,
             TenantRepository tenantRepository,
             UserRepository userRepository,
             PasswordEncoder passwordEncoder,
@@ -56,6 +58,7 @@ public class AuthService {
             RefreshTokenRepository refreshTokens,
             @Value("${app.auth.session-ttl-seconds:604800}") long sessionTtlSeconds
     ) {
+        this.plans = plans;
         this.tenantRepository = tenantRepository;
         this.userRepository = userRepository;
         this.passwordEncoder = passwordEncoder;
@@ -88,6 +91,7 @@ public class AuthService {
                 request.businessUseCase()
         );
 
+        assignStarter(tenant);
         tenant = tenantRepository.save(tenant);
 
         User user = new User(
@@ -120,14 +124,30 @@ public class AuthService {
 
     }
 
-    @Transactional(readOnly = true)
+    private void assignStarter(Tenant tenant) {
+        if (tenant != null && tenant.getPlanId() == null) {
+            plans.findByStarterTrue().ifPresent(plan -> tenant.assignStarter(plan.getId()));
+        }
+    }
+
+    private void prepareTenant(User user) {
+        assignStarter(user.getTenant());
+        if (user.getTenant() != null && user.getEmailVerifiedAt() != null && user.getPhoneVerifiedAt() != null) {
+            user.getTenant().completeVerification();
+        }
+    }
+
+    @Transactional
     public LoginResponse login(LoginRequest request) {
-        return accessResponse(authenticate(request));
+        User user = authenticate(request);
+        prepareTenant(user);
+        return accessResponse(user);
     }
 
     @Transactional
     public SessionLogin loginWithSession(LoginRequest request) {
         User user = authenticate(request);
+        prepareTenant(user);
         Instant now = Instant.now();
         AuthSession session = sessions.save(new AuthSession(user, now, now.plus(sessionTtl)));
         return issue(session, now);

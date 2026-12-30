@@ -34,6 +34,7 @@ import java.util.UUID;
 
 @Service
 public class AgentService {
+    private final com.calling.agent_server.plan.repository.CreditPlanRepository plans;
     private final AgentRepository agentRepository;
     private final UserRepository userRepository;
     private final TenantRepository tenantRepository;
@@ -42,6 +43,7 @@ public class AgentService {
     private final CallLogRepository calls;
 
     public AgentService(
+            com.calling.agent_server.plan.repository.CreditPlanRepository plans,
             AgentRepository agentRepository,
             UserRepository userRepository,
             TenantRepository tenantRepository,
@@ -49,6 +51,7 @@ public class AgentService {
             PlatformTransactionManager transactionManager,
             CallLogRepository calls
     ) {
+        this.plans = plans;
         this.agentRepository = agentRepository;
         this.userRepository = userRepository;
         this.tenantRepository = tenantRepository;
@@ -65,6 +68,12 @@ public class AgentService {
     ) {
         User user = requireActiveTenantAdmin(authentication);
 
+        Tenant tenant = tenantRepository.findByIdForUpdate(user.getTenant().getId()).orElseThrow();
+        var plan = (tenant.getPlanId() == null ? plans.findByStarterTrue() : plans.findById(tenant.getPlanId()))
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.CONFLICT, "No active plan"));
+        if (agentRepository.countByTenant_IdAndDeletedAtIsNull(tenant.getId()) >= plan.getAgentLimit()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Upgrade your plan to create another agent.");
+        }
         Agent agent = new Agent();
         agent.setTenant(user.getTenant());
         applyConfiguration(agent, request);
@@ -170,7 +179,11 @@ public class AgentService {
             int page,
             int size
     ) {
-        User user = requireActiveTenantAdmin(authentication);
+        User user = requireEnabledUser(authentication, Role.TENANT_ADMIN);
+        if (user.getTenant() == null || (user.getTenant().getStatus() != TenantStatus.ACTIVE
+                && user.getTenant().getStatus() != TenantStatus.PENDING_VERIFICATION)) {
+            throw new AccessDeniedException("Tenant unavailable");
+        }
         return findAgentsByTenant(user.getTenant().getId(), page, size);
     }
 

@@ -11,6 +11,8 @@ import java.util.Optional;
 import java.util.UUID;
 
 public interface AgentRepository extends JpaRepository<Agent, UUID> {
+    long countByTenant_IdAndDeletedAtIsNull(UUID tenantId);
+
     Page<Agent> findAllByTenant_IdAndDeletedAtIsNull(
             UUID tenantId,
             Pageable pageable

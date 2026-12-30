@@ -29,7 +29,7 @@ public class CreditPlan {
     private long priceMinor;
 
     @Column(nullable = false)
-    private long credits;
+    private int agentLimit;
 
     @Column(nullable = false)
     private long walletCreditMinor;
@@ -58,13 +58,18 @@ public class CreditPlan {
     @Column(nullable = false)
     private Instant updatedAt;
 
-    @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @JoinColumn(name = "created_by", nullable = false, updatable = false)
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "created_by", updatable = false)
     private User createdBy;
 
-    @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @JoinColumn(name = "updated_by", nullable = false)
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "updated_by")
     private User updatedBy;
+
+    @Column(nullable = false, updatable = false)
+    private boolean starter;
+
+    public boolean isStarter() { return starter; }
 
     protected CreditPlan() {
     }
@@ -74,13 +79,13 @@ public class CreditPlan {
         this.createdBy = actor;
     }
 
-    public void update(String name, String description, long priceMinor, long credits, long walletCreditMinor,
+    public void update(String name, String description, long priceMinor, int agentLimit,
                        long ratePerMinuteMinor, int maxCallSeconds, boolean featured, PlanStatus status, User actor) {
         this.name = name;
         this.description = description;
         this.priceMinor = priceMinor;
-        this.credits = credits;
-        this.walletCreditMinor = walletCreditMinor;
+        this.agentLimit = agentLimit;
+        this.walletCreditMinor = starter ? 1000 : priceMinor;
         this.ratePerMinuteMinor = ratePerMinuteMinor;
         this.maxCallSeconds = maxCallSeconds;
         this.featured = featured;
@@ -93,7 +98,7 @@ public class CreditPlan {
     public String getDescription() { return description; }
     public String getCurrency() { return currency; }
     public long getPriceMinor() { return priceMinor; }
-    public long getCredits() { return credits; }
+    public int getAgentLimit() { return agentLimit; }
     public long getWalletCreditMinor() { return walletCreditMinor; }
     public long getRatePerMinuteMinor() { return ratePerMinuteMinor; }
     public int getMaxCallSeconds() { return maxCallSeconds; }
@@ -102,6 +107,6 @@ public class CreditPlan {
     public long getVersion() { return version; }
     public Instant getCreatedAt() { return createdAt; }
     public Instant getUpdatedAt() { return updatedAt; }
-    public UUID getCreatedById() { return createdBy.getId(); }
-    public UUID getUpdatedById() { return updatedBy.getId(); }
+    public UUID getCreatedById() { return createdBy == null ? null : createdBy.getId(); }
+    public UUID getUpdatedById() { return updatedBy == null ? null : updatedBy.getId(); }
 }

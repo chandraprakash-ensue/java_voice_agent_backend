@@ -11,17 +11,18 @@ public record PlanResponse(
         String description,
         String currency,
         long priceMinor,
-        long credits,
+        int agentLimit,
         long walletCreditMinor,
         long ratePerMinuteMinor,
         int maxCallSeconds,
         boolean featured,
         PlanStatus status,
-        long version
+        long version,
+        boolean starter
 ) {
     public static PlanResponse from(CreditPlan plan) {
         return new PlanResponse(plan.getId(), plan.getName(), plan.getDescription(), plan.getCurrency(),
-                plan.getPriceMinor(), plan.getCredits(), plan.getWalletCreditMinor(), plan.getRatePerMinuteMinor(),
-                plan.getMaxCallSeconds(), plan.isFeatured(), plan.getStatus(), plan.getVersion());
+                plan.getPriceMinor(), plan.getAgentLimit(), plan.getWalletCreditMinor(), plan.getRatePerMinuteMinor(),
+                plan.getMaxCallSeconds(), plan.isFeatured(), plan.getStatus(), plan.getVersion(), plan.isStarter());
     }
 }

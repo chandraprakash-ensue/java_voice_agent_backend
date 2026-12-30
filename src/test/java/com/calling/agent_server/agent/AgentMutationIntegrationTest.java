@@ -91,7 +91,24 @@ class AgentMutationIntegrationTest extends PostgresIntegrationTest {
     }
 
     @Test
+    void basicAllowsTwoAgentsIncludingDrafts() throws Exception {
+        var basic = entityManager.createQuery("select p from CreditPlan p where p.name = 'Basic'",
+                com.calling.agent_server.plan.entity.CreditPlan.class).getSingleResult();
+        tenant.assignStarter(basic.getId());
+        tenantRepository.saveAndFlush(tenant);
+        mockMvc.perform(post("/api/v1/agents").header("Authorization", bearer(admin))
+                .contentType("application/json").content(CONFIGURATION)).andExpect(status().isCreated());
+        mockMvc.perform(post("/api/v1/agents").header("Authorization", bearer(admin))
+                .contentType("application/json").content(CONFIGURATION)).andExpect(status().isConflict());
+        assertThat(agentRepository.countByTenant_IdAndDeletedAtIsNull(tenant.getId())).isEqualTo(2);
+    }
+
+    @Test
     void newlyCreatedAgentStartsAsDraft() throws Exception {
+        mockMvc.perform(post("/api/v1/agents").header("Authorization", bearer(admin))
+                .contentType("application/json").content(CONFIGURATION)).andExpect(status().isConflict());
+        agent.markDeleted();
+        agentRepository.saveAndFlush(agent);
         MvcResult result = mockMvc.perform(post("/api/v1/agents").header("Authorization", bearer(admin))
                         .contentType("application/json").content(CONFIGURATION))
                 .andExpect(status().isCreated())

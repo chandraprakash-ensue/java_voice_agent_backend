@@ -59,6 +59,70 @@ class AuthIntegrationTest extends PostgresIntegrationTest {
     @Autowired
     private TenantRepository tenants;
 
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    private VerificationDelivery delivery;
+
+    @Test
+    void bothContactsUnlockReviewAndApprovalFundsTheFreePlanOnce() throws Exception {
+        String email = "onboarding@example.test";
+        var registered = authService.register(new RegisterRequest("Owner", email, PASSWORD, "+12025550101", "New", null));
+        String token = "Bearer " + authService.login(new LoginRequest(email, PASSWORD)).accessToken();
+        String admin = "Bearer " + newAdminToken();
+        String review = "/api/v1/admin/tenants/" + registered.tenantId() + "/review-status";
+        var approval = org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch(review)
+                .header("Authorization", admin).contentType("application/json").content("{\"reviewStatus\":\"APPROVED\"}");
+        mockMvc.perform(approval).andExpect(status().isConflict());
+        mockMvc.perform(get("/api/v1/wallet").header("Authorization", token)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.planName").value("Free")).andExpect(jsonPath("$.agentLimit").value(1))
+                .andExpect(jsonPath("$.balanceMinor").value(0)).andExpect(jsonPath("$.maxCallCostMinor").value(125));
+        String base = "/api/v1/auth/verification/";
+        mockMvc.perform(post(base + "EMAIL/send").header("Authorization", token)).andExpect(status().isOk());
+        mockMvc.perform(post(base + "EMAIL/send").header("Authorization", token)).andExpect(status().isTooManyRequests());
+        var code = org.mockito.ArgumentCaptor.forClass(String.class);
+        org.mockito.Mockito.verify(delivery).email(org.mockito.ArgumentMatchers.eq(email), code.capture());
+        String otherEmail = "second-onboarding@example.test";
+        authService.register(new RegisterRequest("Other", otherEmail, PASSWORD, "+12025550102", "Other", null));
+        String otherToken = "Bearer " + authService.login(new LoginRequest(otherEmail, PASSWORD)).accessToken();
+        mockMvc.perform(post(base + "EMAIL/confirm").header("Authorization", otherToken).contentType("application/json")
+                .content("{\"code\":\"" + code.getValue() + "\"}")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.emailVerified").value(false));
+        String wrong = code.getValue().equals("000000") ? "000001" : "000000";
+        mockMvc.perform(post(base + "EMAIL/confirm").header("Authorization", token).contentType("application/json")
+                .content("{\"code\":\"" + wrong + "\"}")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.emailVerified").value(false))
+                .andExpect(jsonPath("$.reviewStatus").value("NOT_SUBMITTED"));
+        mockMvc.perform(post(base + "EMAIL/confirm").header("Authorization", token).contentType("application/json")
+                .content("{\"code\":\"" + code.getValue() + "\"}")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.reviewStatus").value("NOT_SUBMITTED"));
+        mockMvc.perform(approval).andExpect(status().isConflict());
+        org.mockito.Mockito.when(delivery.sms("+12025550101")).thenReturn("VE" + "1".repeat(32));
+        org.mockito.Mockito.when(delivery.checkSms("VE" + "1".repeat(32), "123456")).thenReturn(true);
+        mockMvc.perform(post(base + "PHONE/send").header("Authorization", token)).andExpect(status().isOk());
+        mockMvc.perform(post(base + "PHONE/confirm").header("Authorization", token).contentType("application/json")
+                .content("{\"code\":\"999999\"}")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.phoneVerified").value(false))
+                .andExpect(jsonPath("$.reviewStatus").value("NOT_SUBMITTED"));
+        mockMvc.perform(post(base + "PHONE/confirm").header("Authorization", token).contentType("application/json")
+                .content("{\"code\":\"123456\"}")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.reviewStatus").value("PENDING"));
+        mockMvc.perform(approval).andExpect(status().isOk());
+        mockMvc.perform(approval).andExpect(status().isOk());
+        assertThat(authService.login(new LoginRequest(email, PASSWORD)).reviewStatus().name()).isEqualTo("APPROVED");
+        mockMvc.perform(get("/api/v1/wallet").header("Authorization", otherToken)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.balanceMinor").value(0))
+                .andExpect(jsonPath("$.reviewStatus").value("NOT_SUBMITTED"));
+        mockMvc.perform(get("/api/v1/wallet").header("Authorization", token)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.balanceMinor").value(1000));
+        mockMvc.perform(get("/api/v1/wallet/transactions").header("Authorization", token))
+                .andExpect(jsonPath("$.totalElements").value(1));
+    }
+
+    private String newAdminToken() {
+        String email = UUID.randomUUID() + "@example.test";
+        userRepository.saveAndFlush(User.createSuperAdmin("Root", email, passwordEncoder.encode(PASSWORD)));
+        return authService.login(new LoginRequest(email, PASSWORD)).accessToken();
+    }
+
     @Test
     void swaggerUrlsAreDeniedOutsideDevelopment() throws Exception {
         for (String path : List.of("/swagger-ui.html", "/swagger-ui/index.html", "/v3/api-docs",
@@ -78,7 +142,13 @@ class AuthIntegrationTest extends PostgresIntegrationTest {
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.email").value(expected));
 
-        assertThat(userRepository.findByEmailIgnoreCase(expected).orElseThrow().getEmail()).isEqualTo(expected);
+        var registered = userRepository.findByEmailIgnoreCase(expected).orElseThrow();
+        assertThat(registered.getEmail()).isEqualTo(expected);
+        var tenantId = registered.getTenant().getId();
+        var tenant = tenants.findById(tenantId).orElseThrow();
+        assertThat(tenant.getPlanId()).isNotNull();
+        assertThat(tenant.getTrialStatus().name()).isEqualTo("PENDING");
+        assertThat(tenant.getReviewStatus().name()).isEqualTo("NOT_SUBMITTED");
 
         mockMvc.perform(post("/api/v1/auth/login").contentType("application/json")
                         .content(loginJson("  " + expected.toUpperCase(Locale.ROOT) + "  ")))
@@ -86,6 +156,7 @@ class AuthIntegrationTest extends PostgresIntegrationTest {
                 .andExpect(jsonPath("$.role").value("TENANT_ADMIN"))
                 .andExpect(jsonPath("$.tenantId").isNotEmpty())
                 .andExpect(jsonPath("$.emailVerified").value(false));
+        assertThat(tenants.findById(tenantId).orElseThrow().getPlanId()).isEqualTo(tenant.getPlanId());
     }
 
     @Test

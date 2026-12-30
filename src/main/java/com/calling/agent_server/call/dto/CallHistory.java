@@ -15,7 +15,9 @@ public final class CallHistory {
                         String fromNumber, String toNumber, String customerName, String companyName,
                         String direction, String status, Instant startedAt, Instant answeredAt, Instant endedAt,
                         Instant createdAt, BigDecimal durationSeconds, int turnCount, BigDecimal avgResponseSeconds,
-                        BigDecimal avgRouteMs, String outcome, String failureReason, UUID recordingId) {}
+                        BigDecimal avgRouteMs, String outcome, String failureReason, UUID recordingId,
+                        String currency, Long heldMinor, Long chargedMinor, Long ratePerMinuteMinor,
+                        Integer maxCallSeconds) {}
 
     public record Details(Entry call, List<RecordingResponse> recordings) {}
 

@@ -10,6 +10,8 @@ import java.util.Optional;
 import java.util.UUID;
 
 public interface CreditPlanRepository extends JpaRepository<CreditPlan, UUID> {
+    Optional<CreditPlan> findByStarterTrue();
+
     Page<CreditPlan> findAllByStatus(PlanStatus status, Pageable pageable);
 
     Page<CreditPlan> findAllByStatusAndCurrency(PlanStatus status, String currency, Pageable pageable);

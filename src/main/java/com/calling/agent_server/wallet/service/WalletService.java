@@ -34,6 +34,8 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
+import com.calling.agent_server.plan.repository.CreditPlanRepository;
+import com.calling.agent_server.tenant.enums.ReviewStatus;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.Currency;
@@ -42,6 +44,7 @@ import java.util.UUID;
 @Service
 public class WalletService {
     public static final long MAX_BALANCE_MINOR = 9_007_199_254_740_991L;
+    private final CreditPlanRepository plans;
     private final WalletRepository wallets;
     private final WalletSettingsRepository settings;
     private final TenantPricingRepository tenantPricing;
@@ -50,9 +53,10 @@ public class WalletService {
     private final UserRepository users;
     private final TenantRepository tenants;
 
-    public WalletService(WalletRepository wallets, WalletSettingsRepository settings,
+    public WalletService(CreditPlanRepository plans, WalletRepository wallets, WalletSettingsRepository settings,
                          TenantPricingRepository tenantPricing, WalletHoldRepository holds,
                          WalletTransactionRepository transactions, UserRepository users, TenantRepository tenants) {
+        this.plans = plans;
         this.wallets = wallets;
         this.settings = settings;
         this.tenantPricing = tenantPricing;
@@ -127,6 +131,14 @@ public class WalletService {
 
     private WalletPricingResponse pricing(WalletSettings defaults, UUID tenant) {
         TenantPricing override = tenant == null ? null : tenantPricing.findById(tenant).orElse(null);
+        if (override == null && tenant != null) {
+            var plan = tenants.findById(tenant).map(Tenant::getPlanId).flatMap(plans::findById).orElse(null);
+            if (plan != null && plan.getCurrency().equals(defaults.getCurrency())) {
+                return new WalletPricingResponse(defaults.isEnabled(), defaults.getCurrency(),
+                        plan.getRatePerMinuteMinor(), plan.getMaxCallSeconds(), false,
+                        wallets.count() > 0, plan.getUpdatedAt());
+            }
+        }
         return new WalletPricingResponse(defaults.isEnabled(), defaults.getCurrency(),
                 override == null ? defaults.getRatePerMinuteMinor() : Long.valueOf(override.getRatePerMinuteMinor()),
                 override == null ? defaults.getMaxCallSeconds() : override.getMaxCallSeconds(),
@@ -179,8 +191,39 @@ public class WalletService {
         var entries = transactions.findAllByWallet_TenantIdOrderByCreatedAtDescIdDesc(tenant, PageRequest.of(page, size));
         return PageResponse.from(entries.map(entry -> new WalletTransactionResponse(
                 entry.getId(), entry.getKind().name(), entry.getAmountMinor(), entry.getCallId(), entry.getCreatedAt(),
-                entry.getKind() == WalletTransactionKind.CREDIT ? "MANUAL" : null,
+                entry.getKind() == WalletTransactionKind.CREDIT ? (TRIAL_KEY.equals(entry.getCreditKey()) ? "TRIAL" : "MANUAL") : null,
                 admin ? entry.getCreditKey() : null, admin ? entry.getCreditedById() : null)));
+    }
+
+    private static final String TRIAL_KEY = "trial-usd-v1";
+
+    @Transactional
+    @PreAuthorize("hasRole('SUPER_ADMIN')")
+    public WalletBalanceResponse reviewTrial(Authentication authentication, UUID tenant, ReviewStatus decision) {
+        User reviewer = account(authentication, Role.SUPER_ADMIN);
+        Tenant owner = lockTenant(tenant);
+        if (decision != ReviewStatus.APPROVED && decision != ReviewStatus.REJECTED) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "A final trial decision is required");
+        }
+        if (owner.getTrialStatus() == decision) return balanceFor(tenant);
+        if (owner.getTrialStatus() != ReviewStatus.PENDING) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Trial already reviewed");
+        }
+        if (owner.getStatus() != TenantStatus.ACTIVE || users.findAllUserByTenant_Id(tenant).stream()
+                .noneMatch(u -> u.isEnabled() && u.getRole() == Role.TENANT_ADMIN
+                        && u.getEmailVerifiedAt() != null && u.getPhoneVerifiedAt() != null)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Email and phone verification are required");
+        }
+        if (decision == ReviewStatus.APPROVED) {
+            if (!"USD".equals(defaults().getCurrency()) || owner.getStatus() == TenantStatus.CLOSED
+                    || owner.getStatus() == TenantStatus.SUSPENDED) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "Tenant is ineligible for the USD trial");
+            }
+            credit(authentication, tenant, TRIAL_KEY, 1000);
+        }
+        owner.reviewTrial(decision, reviewer.getId());
+        owner.setReviewStatus(decision);
+        return balanceFor(tenant);
     }
 
     @Transactional
@@ -283,18 +326,23 @@ public class WalletService {
     private WalletBalanceResponse balanceFor(UUID tenant) {
         WalletPricingResponse policy = pricing(defaults(), tenant);
         Wallet wallet = wallets.findById(tenant).orElse(null);
+        Tenant owner = tenants.findById(tenant).orElseThrow();
+        var plan = java.util.Optional.ofNullable(owner.getPlanId()).flatMap(plans::findById).orElse(null);
         boolean enabled = policy.enabled();
         return new WalletBalanceResponse(enabled, wallet == null ? policy.currency() : wallet.getCurrency(),
                 wallet == null ? 0 : wallet.getBalanceMinor(),
                 wallet == null ? 0 : wallet.getReservedMinor(),
                 wallet == null ? 0 : wallet.getAvailableMinor(),
                 enabled ? policy.ratePerMinuteMinor() : null, enabled ? policy.maxCallSeconds() : null,
-                enabled ? cost(policy.ratePerMinuteMinor(), BigDecimal.valueOf(policy.maxCallSeconds())) : null);
+                enabled ? cost(policy.ratePerMinuteMinor(), BigDecimal.valueOf(policy.maxCallSeconds())) : null,
+                plan == null ? null : plan.getName(), owner.getTrialStatus().name(),
+                plan == null ? null : plan.getAgentLimit(), owner.getReviewStatus().name(), owner.getStatus().name());
     }
 
     private UUID tenantId(Authentication authentication) {
         User user = account(authentication, Role.TENANT_ADMIN);
-        if (user.getTenant() == null || user.getTenant().getStatus() != TenantStatus.ACTIVE) {
+        if (user.getTenant() == null || (user.getTenant().getStatus() != TenantStatus.ACTIVE
+                && user.getTenant().getStatus() != TenantStatus.PENDING_VERIFICATION)) {
             throw new AccessDeniedException("Inactive tenant");
         }
         return user.getTenant().getId();

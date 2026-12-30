@@ -96,13 +96,19 @@ public class CallHistoryQueriesImpl implements CallHistoryQueries {
                         cb.equal(recording.get("status"), CallRecordingStatus.AVAILABLE))
                 .orderBy(cb.asc(recording.get("createdAt")), cb.asc(recording.get("id")))
                 .fetch(1);
+        var hold = ((org.hibernate.query.criteria.JpaRoot<CallLog>) call)
+                .join(com.calling.agent_server.wallet.entity.WalletHold.class, JoinType.LEFT);
+        hold.on(cb.equal(hold.get("call"), call),
+                cb.equal(hold.get("wallet").get("tenantId"), call.get("tenant").get("id")));
+        var wallet = hold.join("wallet", JoinType.LEFT);
         query.select(cb.construct(Entry.class, call.get("id"), call.get("agent").get("id"),
                 call.get("agent").get("title"), call.get("callSid"), call.get("fromNumber"), call.get("toNumber"),
                 call.get("customerName"), call.get("companyName"), call.get("direction").cast(String.class),
                 call.get("status").cast(String.class), call.get("startedAt"), call.get("answeredAt"),
                 call.get("endedAt"), call.get("createdAt"), call.get("durationSeconds"), call.get("turnCount"),
                 call.get("avgResponseSeconds"), call.get("avgRouteMs"), call.get("outcome"),
-                call.get("failureReason"), first));
+                call.get("failureReason"), first, wallet.get("currency"), hold.get("amountMinor"),
+                hold.get("chargedMinor"), hold.get("ratePerMinuteMinor"), hold.get("maxSeconds")));
     }
 
     private Predicate visible(Root<CallLog> call, UUID tenant) {

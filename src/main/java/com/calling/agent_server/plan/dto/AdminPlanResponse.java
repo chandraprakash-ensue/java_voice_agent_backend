@@ -12,7 +12,7 @@ public record AdminPlanResponse(
         String description,
         String currency,
         long priceMinor,
-        long credits,
+        int agentLimit,
         long walletCreditMinor,
         long ratePerMinuteMinor,
         int maxCallSeconds,
@@ -22,12 +22,13 @@ public record AdminPlanResponse(
         Instant createdAt,
         Instant updatedAt,
         UUID createdBy,
-        UUID updatedBy
+        UUID updatedBy,
+        boolean starter
 ) {
     public static AdminPlanResponse from(CreditPlan plan) {
         return new AdminPlanResponse(plan.getId(), plan.getName(), plan.getDescription(), plan.getCurrency(),
-                plan.getPriceMinor(), plan.getCredits(), plan.getWalletCreditMinor(), plan.getRatePerMinuteMinor(),
+                plan.getPriceMinor(), plan.getAgentLimit(), plan.getWalletCreditMinor(), plan.getRatePerMinuteMinor(),
                 plan.getMaxCallSeconds(), plan.isFeatured(), plan.getStatus(), plan.getVersion(),
-                plan.getCreatedAt(), plan.getUpdatedAt(), plan.getCreatedById(), plan.getUpdatedById());
+                plan.getCreatedAt(), plan.getUpdatedAt(), plan.getCreatedById(), plan.getUpdatedById(), plan.isStarter());
     }
 }

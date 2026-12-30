@@ -29,7 +29,41 @@ public class Tenant {
 
     @Enumerated(EnumType.STRING)
     @Column(name = "review_status", nullable = false, length = 20)
-    private ReviewStatus reviewStatus = ReviewStatus.PENDING;
+    private ReviewStatus reviewStatus = ReviewStatus.NOT_SUBMITTED;
+
+    public void completeVerification() {
+        if (status == TenantStatus.PENDING_VERIFICATION) {
+            status = TenantStatus.ACTIVE;
+            reviewStatus = ReviewStatus.PENDING;
+        }
+    }
+
+    @Column(name = "plan_id")
+    private UUID planId;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "trial_status", nullable = false, length = 20)
+    private ReviewStatus trialStatus = ReviewStatus.PENDING;
+
+    @Column(name = "trial_reviewed_at")
+    private Instant trialReviewedAt;
+
+    @Column(name = "trial_reviewed_by")
+    private UUID trialReviewedBy;
+
+    public UUID getPlanId() { return planId; }
+
+    public void assignStarter(UUID id) {
+        if (planId == null) planId = id;
+    }
+
+    public ReviewStatus getTrialStatus() { return trialStatus; }
+
+    public void reviewTrial(ReviewStatus decision, UUID reviewer) {
+        trialStatus = decision;
+        trialReviewedBy = reviewer;
+        trialReviewedAt = Instant.now();
+    }
 
     @CreationTimestamp
     @Column(name = "created_at", nullable = false, updatable = false)

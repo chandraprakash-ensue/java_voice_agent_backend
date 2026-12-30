@@ -39,13 +39,16 @@ public class AdminTenantService {
             Sort.Order.desc("id")
     );
 
+    private final com.calling.agent_server.wallet.service.WalletService wallet;
     private final TenantRepository tenantRepository;
     private final UserRepository userRepository;
 
     public AdminTenantService(
+            com.calling.agent_server.wallet.service.WalletService wallet,
             TenantRepository tenantRepository,
             UserRepository userRepository
     ) {
+        this.wallet = wallet;
         this.tenantRepository = tenantRepository;
         this.userRepository = userRepository;
     }
@@ -80,6 +83,14 @@ public class AdminTenantService {
         Tenant tenant = tenantRepository.findByIdForUpdate(tenantId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Tenant not found"));
 
+        if (tenant.getStatus() == TenantStatus.PENDING_VERIFICATION
+                || tenant.getReviewStatus() == ReviewStatus.NOT_SUBMITTED) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Email and phone verification are required");
+        }
+        if (tenant.getStatus() == TenantStatus.ACTIVE && tenant.getTrialStatus() == ReviewStatus.PENDING
+                && reviewStatus == ReviewStatus.APPROVED) {
+            wallet.reviewTrial(authentication, tenantId, reviewStatus);
+        }
         if (tenant.getReviewStatus() != reviewStatus) {
             tenant.setReviewStatus(reviewStatus);
             tenantRepository.flush();

@@ -39,7 +39,7 @@ class PlanIntegrationTest extends PostgresIntegrationTest {
     private static final String PUBLIC_CATALOG = "/api/v1/plans";
     private static final String BODY = """
             {"name":"  Growth  ","description":"  Calling package  ","currency":"USD",
-             "priceMinor":1200,"credits":750,"walletCreditMinor":1000,"featured":false}
+             "priceMinor":1200,"agentLimit":2,"featured":false}
             """;
 
     @Autowired private MockMvc mvc;
@@ -80,7 +80,7 @@ class PlanIntegrationTest extends PostgresIntegrationTest {
     @Test
     void publicationIsVisibleToActiveTenantsWithoutChangingBilling() throws Exception {
         String id = draft();
-        read(tenant, PUBLIC_CATALOG).andExpect(jsonPath("$.totalElements").value(0));
+        read(tenant, PUBLIC_CATALOG).andExpect(jsonPath("$.totalElements").value(2));
         read(tenant, PUBLIC_CATALOG + "/" + id).andExpect(status().isNotFound());
         change(id, """
                 {"version":0,"status":"PUBLISHED","ratePerMinuteMinor":15,"maxCallSeconds":600}
@@ -91,11 +91,12 @@ class PlanIntegrationTest extends PostgresIntegrationTest {
                 .andExpect(jsonPath("$.ratePerMinuteMinor").value(15))
                 .andExpect(jsonPath("$.maxCallSeconds").value(600))
                 .andExpect(jsonPath("$.priceMinor").value(1200))
-                .andExpect(jsonPath("$.credits").value(750))
-                .andExpect(jsonPath("$.walletCreditMinor").value(1000))
+                .andExpect(jsonPath("$.agentLimit").value(2))
+                .andExpect(jsonPath("$.credits").doesNotHaveJsonPath())
+                .andExpect(jsonPath("$.walletCreditMinor").value(1200))
                 .andExpect(jsonPath("$.createdBy").doesNotHaveJsonPath())
                 .andExpect(jsonPath("$.updatedAt").doesNotHaveJsonPath());
-        read(tenant, PUBLIC_CATALOG).andExpect(jsonPath("$.content[0].id").value(id))
+        read(tenant, PUBLIC_CATALOG).andExpect(jsonPath("$.content[*].id").value(org.hamcrest.Matchers.hasItem(id)))
                 .andExpect(jsonPath("$.content[0].updatedBy").doesNotHaveJsonPath());
         read(tenant, "/api/v1/wallet").andExpect(jsonPath("$.ratePerMinuteMinor").value(20))
                 .andExpect(jsonPath("$.balanceMinor").value(0));
@@ -105,7 +106,7 @@ class PlanIntegrationTest extends PostgresIntegrationTest {
                 .andExpect(jsonPath("$.code").value("PLAN_CHANGED")).andExpect(jsonPath("$.detail").isNotEmpty());
         change(id, "{\"version\":2,\"status\":\"ARCHIVED\"}").andExpect(status().isOk());
         read(tenant, PUBLIC_CATALOG + "/" + id).andExpect(status().isNotFound());
-        read(tenant, PUBLIC_CATALOG).andExpect(jsonPath("$.totalElements").value(0));
+        read(tenant, PUBLIC_CATALOG).andExpect(jsonPath("$.totalElements").value(2));
         read(admin, ADMIN + "/" + id).andExpect(jsonPath("$.status").value("ARCHIVED"))
                 .andExpect(jsonPath("$.priceMinor").value(1500)).andExpect(jsonPath("$.version").value(3));
         var snapshots = entities.createQuery("select r.snapshot from CreditPlanRevision r where r.plan.id = :id order by r.version",
@@ -138,8 +139,8 @@ class PlanIntegrationTest extends PostgresIntegrationTest {
 
     @Test
     void validatesAmountsTextAndVersionAndFiltersOnWalletCurrency() throws Exception {
-        for (String body : List.of(BODY.replace("1200", "1.2"), BODY.replace("750", "0"),
-                BODY.replace("1000", "9007199254740992"), BODY.replace("Growth", " "),
+        for (String body : List.of(BODY.replace("1200", "1.2"), BODY.replace("\"agentLimit\":2", "\"agentLimit\":0"),
+                BODY.replace("1200", "9007199254740992"), BODY.replace("Growth", " "),
                 BODY.replace("Growth", "a".repeat(61)), BODY.replace("USD", "ZZZ"))) {
             create(admin, body).andExpect(status().isBadRequest());
         }
@@ -151,9 +152,9 @@ class PlanIntegrationTest extends PostgresIntegrationTest {
         change(id, "{\"version\":0,\"maxCallSeconds\":14401}").andExpect(status().isBadRequest());
         change(id, "{\"version\":0,\"ratePerMinuteMinor\":0}").andExpect(status().isBadRequest());
         change(id, "{\"version\":0,\"status\":\"PUBLISHED\"}").andExpect(status().isOk());
-        mvc.perform(put("/api/v1/admin/wallet/settings").header("Authorization", admin).contentType("application/json")
-                .content("{\"enabled\":true,\"currency\":\"EUR\",\"ratePerMinuteMinor\":20,\"maxCallSeconds\":300}"))
-                .andExpect(status().isOk());
+        transaction.executeWithoutResult(status -> entities.createQuery(
+                "update WalletSettings s set s.currency = 'EUR', s.updatedBy = :actor")
+                .setParameter("actor", users.findById(rootId).orElseThrow()).executeUpdate());
         read(tenant, PUBLIC_CATALOG).andExpect(jsonPath("$.totalElements").value(0));
         read(tenant, PUBLIC_CATALOG + "/" + id).andExpect(status().isNotFound());
         change(id, "{\"version\":1,\"status\":\"ARCHIVED\"}").andExpect(status().isOk());
@@ -171,11 +172,11 @@ class PlanIntegrationTest extends PostgresIntegrationTest {
                     .andExpect(status().isOk());
         }
         var sorted = List.of(a, b).stream().sorted().toList();
-        read(admin, ADMIN + "?status=PUBLISHED&size=2").andExpect(jsonPath("$.totalElements").value(3))
+        read(admin, ADMIN + "?status=PUBLISHED&size=2").andExpect(jsonPath("$.totalElements").value(5))
                 .andExpect(jsonPath("$.content[0].id").value(sorted.get(0)))
                 .andExpect(jsonPath("$.content[1].id").value(sorted.get(1)));
-        read(tenant, PUBLIC_CATALOG + "?page=1&size=2").andExpect(jsonPath("$.last").value(true))
-                .andExpect(jsonPath("$.content[0].id").value(regular));
+        read(tenant, PUBLIC_CATALOG + "?page=0&size=10").andExpect(jsonPath("$.last").value(true))
+                .andExpect(jsonPath("$.content[*].id").value(org.hamcrest.Matchers.hasItem(regular)));
         read(admin, ADMIN + "?status=DRAFT").andExpect(jsonPath("$.totalElements").value(1));
         read(admin, ADMIN + "?size=101").andExpect(status().isBadRequest());
         read(tenant, PUBLIC_CATALOG + "?page=-1").andExpect(status().isBadRequest());
