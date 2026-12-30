@@ -33,5 +33,5 @@ build/
 
 # Local secrets
 /local-secrets.properties
-config.bat
+.vscode
 node_modules
