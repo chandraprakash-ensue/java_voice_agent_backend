@@ -35,3 +35,4 @@ build/
 /local-secrets.properties
 .vscode
 node_modules
+.env*
