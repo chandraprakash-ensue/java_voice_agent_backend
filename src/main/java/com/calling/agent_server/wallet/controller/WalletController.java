@@ -41,11 +41,36 @@ public class WalletController {
     @PutMapping("/admin/wallet/settings")
     @PreAuthorize("hasRole('SUPER_ADMIN')")
     @Operation(summary = "Set billing, currency and default outbound pricing",
-            description = "Rates use minor units per minute. Changes apply to new calls. Disabling billing allows unbilled calls.")
+            description = "Rates use minor units per minute. Disabling billing pauses new outbound calls and credits. Existing holds keep their original terms.")
     @ApiResponse(responseCode = "409", description = "Existing wallets prevent a currency change")
     public WalletPricingResponse saveSettings(Authentication authentication, @Valid @RequestBody WalletSettingsRequest request) {
         return wallet.saveSettings(authentication, request.enabled(), request.currency(),
                 request.ratePerMinuteMinor().longValueExact(), request.maxCallSeconds().intValueExact());
+    }
+
+    @GetMapping("/admin/tenants/{tenantId}/wallet")
+    @PreAuthorize("hasRole('SUPER_ADMIN')")
+    @Operation(summary = "Read a tenant's wallet as Super Admin",
+            description = "Includes available funds, open reservations and effective outbound pricing. An unfunded tenant has a zero balance.")
+    @ApiResponse(responseCode = "200", description = "Tenant wallet", useReturnTypeSchema = true)
+    @ApiResponse(responseCode = "403", description = "Enabled Super Admin required")
+    @ApiResponse(responseCode = "404", description = "Tenant not found")
+    public WalletBalanceResponse tenantBalance(Authentication authentication, @PathVariable UUID tenantId) {
+        return wallet.tenantBalance(authentication, tenantId);
+    }
+
+    @GetMapping("/admin/tenants/{tenantId}/wallet/transactions")
+    @PreAuthorize("hasRole('SUPER_ADMIN')")
+    @Operation(summary = "List one tenant's wallet transactions as Super Admin",
+            description = "Newest first. Page starts at zero, size is 1 to 100. Manual credits include the payment reference and crediting administrator ID.")
+    @ApiResponse(responseCode = "200", description = "Tenant ledger page", useReturnTypeSchema = true)
+    @ApiResponse(responseCode = "400", description = "Invalid tenant ID or pagination")
+    @ApiResponse(responseCode = "403", description = "Enabled Super Admin required")
+    @ApiResponse(responseCode = "404", description = "Tenant not found")
+    public PageResponse<WalletTransactionResponse> tenantTransactions(Authentication authentication,
+            @PathVariable UUID tenantId, @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size) {
+        return wallet.tenantTransactions(authentication, tenantId, page, size);
     }
 
     @GetMapping("/admin/tenants/{tenantId}/wallet/pricing")

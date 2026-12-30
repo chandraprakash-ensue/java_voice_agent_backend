@@ -55,7 +55,12 @@ public class InternalCallController {
 
     @PatchMapping("/{callId}")
     @Operation(summary = "Update a registered call", security = @SecurityRequirement(name = OpenApiConfig.WORKER_AUTH),
-            description = "Supply only changed fields. Nulls are ignored. Older providerSequence events, backward transitions and conflicting terminal statuses return the current state.")
+            description = """
+                    Supply only changed fields. Nulls, older sequences, backward transitions and conflicting
+                    terminal statuses are ignored. For an answered outbound call with a missing duration,
+                    replay the same terminal sequence with durationSeconds or send a duration-only update.
+                    The first final duration settles the hold once.
+                    """)
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "Current call", useReturnTypeSchema = true),
             @ApiResponse(responseCode = "400", description = "Invalid SID, timestamps, status or duration", content = @Content),

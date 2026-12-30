@@ -7,6 +7,8 @@ import com.calling.agent_server.call.enums.CallStatus;
 import com.calling.agent_server.call.repository.CallLogRepository;
 import com.calling.agent_server.support.PostgresIntegrationTest;
 import com.calling.agent_server.user.entity.User;
+import com.calling.agent_server.wallet.entity.Wallet;
+import com.calling.agent_server.wallet.entity.WalletTransaction;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -137,6 +139,7 @@ class InternalCallIntegrationTest extends PostgresIntegrationTest {
 
     @Test
     void reservesOutboundCallOnceAndAcceptsUpdatesOnlyFromAssignedWorker() throws Exception {
+        fundOutboundWallet();
         String key = UUID.randomUUID().toString();
         String jwt = tenantToken(userA);
         MvcResult first = dial(jwt, key, AGENT_A, NUMBER_B).andExpect(status().isAccepted())
@@ -181,6 +184,7 @@ class InternalCallIntegrationTest extends PostgresIntegrationTest {
     @ParameterizedTest
     @ValueSource(strings = {"FAILED", "BUSY", "CANCELED", "NO_ANSWER"})
     void terminalOutboundCallbacksRecoverUnconfirmedDispatchAndIgnoreDelayedRinging(String terminal) throws Exception {
+        fundOutboundWallet();
         MvcResult result = dial(tenantToken(userA), UUID.randomUUID().toString(), AGENT_A, NUMBER_B)
                 .andExpect(status().isAccepted()).andReturn();
         String id = JSON.readTree(result.getResponse().getContentAsString()).get("callId").asString();
@@ -204,6 +208,16 @@ class InternalCallIntegrationTest extends PostgresIntegrationTest {
                         """)).andExpect(status().isOk()).andExpect(jsonPath("$.status").value(terminal));
         mockMvc.perform(get(ENDPOINT + "/by-sid/" + sid).header("Authorization", authorization))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.callId").value(id));
+    }
+
+    private void fundOutboundWallet() {
+        var root = User.createSuperAdmin("Root", UUID.randomUUID() + "@example.test", "unused");
+        entityManager.persist(root);
+        var wallet = new Wallet(entityManager.find(User.class, userA).getTenant(), "USD");
+        wallet.credit(100);
+        entityManager.persist(wallet);
+        entityManager.persist(WalletTransaction.credit(wallet, 100, "outbound-fixture", root));
+        entityManager.flush();
     }
 
     private String tenantToken(UUID userId) {

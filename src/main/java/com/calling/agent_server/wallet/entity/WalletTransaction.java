@@ -79,6 +79,14 @@ public class WalletTransaction {
         return hold == null ? null : hold.getCallId();
     }
 
+    public String getCreditKey() {
+        return creditKey;
+    }
+
+    public UUID getCreditedById() {
+        return creditedBy == null ? null : creditedBy.getId();
+    }
+
     public Instant getCreatedAt() {
         return createdAt;
     }

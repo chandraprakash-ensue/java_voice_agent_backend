@@ -113,6 +113,13 @@ public class InternalCallService {
         }
         if (!stale(call, request)) {
             applyUpdate(call, request);
+        } else if (call.getDirection() == CallDirection.OUTBOUND && stage(call.getStatus()) == 4
+                && request.status() == call.getStatus() && request.providerSequence() != null
+                && request.providerSequence() == call.getMetadata().path("providerSequence").asLong()
+                && call.getDurationSeconds() == null && request.durationSeconds() != null
+                && wallet.hasOpenHold(callId)) {
+            // A replay of the same final event may fill in only its missing billing duration.
+            call.setDurationSeconds(request.durationSeconds());
         }
         try {
             callLogRepository.saveAndFlush(call);
@@ -155,8 +162,10 @@ public class InternalCallService {
         call.setStartedAt(start);
         call.setAnsweredAt(answer);
         call.setEndedAt(end);
+        boolean finalDuration = call.getDirection() == CallDirection.OUTBOUND
+                && stage(call.getStatus()) == 4 && call.getDurationSeconds() != null;
         if (request.status() != null) call.setStatus(request.status());
-        if (request.durationSeconds() != null) call.setDurationSeconds(request.durationSeconds());
+        if (request.durationSeconds() != null && !finalDuration) call.setDurationSeconds(request.durationSeconds());
         if (request.outcome() != null) call.setOutcome(request.outcome());
         if (request.failureReason() != null && !(call.getDirection() == CallDirection.OUTBOUND
                 && call.getCallSid() != null && UNCONFIRMED_DISPATCH.equals(request.failureReason()))) {

@@ -30,11 +30,15 @@ public class CallHistoryController extends HistoryReads {
     @PostMapping
     @ResponseStatus(HttpStatus.ACCEPTED)
     @Operation(summary = "Queue one outbound call for a published agent",
-            description = "Reuse the Idempotency-Key with the same request to retrieve the reserved call.")
+            description = """
+                    Reserves the maximum cost before dispatch. The final charge uses the saved rate and
+                    billable seconds, rounded up once to a whole minor unit and capped at the hold.
+                    Reuse the Idempotency-Key with the same request to retrieve the reserved call.
+                    """)
     @ApiResponse(responseCode = "202", description = "Call reserved or existing reservation returned")
-    @ApiResponse(responseCode = "402", description = "Insufficient available wallet balance when wallet billing is enabled")
+    @ApiResponse(responseCode = "402", description = "Insufficient available balance for the maximum call cost")
     @ApiResponse(responseCode = "409", description = "Agent is unpublished or the key conflicts with an existing call")
-    @ApiResponse(responseCode = "503", description = "Outbound routing unavailable")
+    @ApiResponse(responseCode = "503", description = "Outbound routing unavailable or wallet billing paused")
     public InternalCallIdentityResponse initiate(
             @Parameter(description = "Client-generated key unique to this call within the tenant")
             @RequestHeader("Idempotency-Key") String key, @Valid @RequestBody InitiateCallRequest request) {

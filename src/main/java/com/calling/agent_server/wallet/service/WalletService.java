@@ -65,11 +65,16 @@ public class WalletService {
     @Transactional(readOnly = true)
     @PreAuthorize("hasRole('SUPER_ADMIN')")
     public WalletPricingResponse settings(Authentication authentication, UUID tenant) {
+        if (tenant == null) account(authentication, Role.SUPER_ADMIN);
+        else requireAdminTenant(authentication, tenant);
+        return pricing(defaults(), tenant);
+    }
+
+    private void requireAdminTenant(Authentication authentication, UUID tenant) {
         account(authentication, Role.SUPER_ADMIN);
-        if (tenant != null && !tenants.existsById(tenant)) {
+        if (!tenants.existsById(tenant)) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Tenant not found");
         }
-        return pricing(defaults(), tenant);
     }
 
     @Transactional
@@ -147,15 +152,35 @@ public class WalletService {
     }
 
     @Transactional(readOnly = true)
+    @PreAuthorize("hasRole('SUPER_ADMIN')")
+    public WalletBalanceResponse tenantBalance(Authentication authentication, UUID tenant) {
+        requireAdminTenant(authentication, tenant);
+        return balanceFor(tenant);
+    }
+
+    @Transactional(readOnly = true)
+    @PreAuthorize("hasRole('SUPER_ADMIN')")
+    public PageResponse<WalletTransactionResponse> tenantTransactions(Authentication authentication,
+            UUID tenant, int page, int size) {
+        requireAdminTenant(authentication, tenant);
+        return transactionPage(tenant, page, size, true);
+    }
+
+    @Transactional(readOnly = true)
     @PreAuthorize("hasRole('TENANT_ADMIN')")
     public PageResponse<WalletTransactionResponse> transactions(Authentication authentication, int page, int size) {
-        UUID tenant = tenantId(authentication);
+        return transactionPage(tenantId(authentication), page, size, false);
+    }
+
+    private PageResponse<WalletTransactionResponse> transactionPage(UUID tenant, int page, int size, boolean admin) {
         if (page < 0 || size < 1 || size > 100) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid wallet page");
         }
         var entries = transactions.findAllByWallet_TenantIdOrderByCreatedAtDescIdDesc(tenant, PageRequest.of(page, size));
         return PageResponse.from(entries.map(entry -> new WalletTransactionResponse(
-                entry.getId(), entry.getKind().name(), entry.getAmountMinor(), entry.getCallId(), entry.getCreatedAt())));
+                entry.getId(), entry.getKind().name(), entry.getAmountMinor(), entry.getCallId(), entry.getCreatedAt(),
+                entry.getKind() == WalletTransactionKind.CREDIT ? "MANUAL" : null,
+                admin ? entry.getCreditKey() : null, admin ? entry.getCreditedById() : null)));
     }
 
     @Transactional
@@ -195,7 +220,9 @@ public class WalletService {
     public void reserve(CallLog call) {
         UUID tenant = call.getTenant().getId();
         WalletPricingResponse policy = pricing(settings.findForReservationBySingleton(true).orElseThrow(), tenant);
-        if (!policy.enabled()) return;
+        if (!policy.enabled()) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Outbound wallet billing is paused");
+        }
         long rate = policy.ratePerMinuteMinor();
         int maxSeconds = policy.maxCallSeconds();
         long amount = cost(rate, BigDecimal.valueOf(maxSeconds));

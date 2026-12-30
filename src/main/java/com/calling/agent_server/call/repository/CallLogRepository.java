@@ -54,8 +54,9 @@ public interface CallLogRepository extends JpaRepository<CallLog, UUID>, CallHis
                    CAST(metadata -> 'outboundRuntime' AS text) AS "runtime",
                    h.max_seconds AS "maxDurationSeconds"
             FROM voice_agent_platform.call_logs c
-            LEFT JOIN voice_agent_platform.wallet_holds h ON h.call_id=c.id
+            JOIN voice_agent_platform.wallet_holds h ON h.call_id=c.id AND h.tenant_id=c.tenant_id
             WHERE direction = 'OUTBOUND' AND deleted_at IS NULL
+            AND h.settled_at IS NULL AND c.status = 'QUEUED'
             AND metadata ->> 'outboundDispatchPending' = 'true'
             ORDER BY c.created_at, c.id LIMIT 20
             """, nativeQuery = true)
