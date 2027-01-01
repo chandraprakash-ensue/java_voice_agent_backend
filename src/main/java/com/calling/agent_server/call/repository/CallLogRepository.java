@@ -34,6 +34,15 @@ public interface CallLogRepository extends JpaRepository<CallLog, UUID>, CallHis
             """, nativeQuery = true)
     Optional<CallLog> findOutboundByKey(UUID tenantId, String key);
 
+    @Query(value = """
+            SELECT EXISTS (SELECT 1 FROM voice_agent_platform.wallet_holds h
+            JOIN voice_agent_platform.call_logs c ON c.id=h.call_id AND c.tenant_id=h.tenant_id
+            WHERE h.settled_at IS NULL AND c.metadata ->> 'outboundWorkerId'=:worker)
+            """, nativeQuery = true)
+    boolean hasOpenWorkerHold(String worker);
+
+    List<CallLog> findByTenant_IdAndIdIn(UUID tenantId, Collection<UUID> ids);
+
     interface PendingOutbound {
         UUID getId();
         UUID getTenantId();

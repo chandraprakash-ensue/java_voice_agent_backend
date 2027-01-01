@@ -38,14 +38,17 @@ public class InternalCallService {
     private final InternalWorkerRegistry workerRegistry;
     private final WorkerCallAccess access;
     private final CallStorage storage;
+    private final BatchLifecycle lifecycle;
     private final WalletService wallet;
     private static final String UNCONFIRMED_DISPATCH = "TWILIO_DISPATCH_UNCONFIRMED";
     private static final Set<String> RESERVED = Set.of("twilioAccountSid", "providerSequence", "tenantId", "agentId",
-            "callId", "callSid", "outboundIdempotencyKey", "outboundWorkerId", "outboundDispatchPending", "outboundRuntime");
+            "callId", "callSid", "outboundIdempotencyKey", "outboundWorkerId", "outboundDispatchPending", "outboundRuntime",
+            "outboundClaim", "outboundLeaseUntil", "outboundAttempts");
 
     public InternalCallService(CallLogRepository callLogRepository, AgentRepository agentRepository,
                                InternalWorkerRegistry workerRegistry, WorkerCallAccess access, CallStorage storage,
-                               WalletService wallet) {
+                               WalletService wallet, BatchLifecycle lifecycle) {
+        this.lifecycle = lifecycle;
         this.storage = storage;
         this.access = access;
         this.callLogRepository = callLogRepository;
@@ -126,7 +129,8 @@ public class InternalCallService {
         } catch (DataIntegrityViolationException conflict) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "CallSid already assigned", conflict);
         }
-        wallet.settle(call);
+        lifecycle.settle(call, UNCONFIRMED_DISPATCH.equals(call.getFailureReason())
+                || (stage(call.getStatus()) == 4 && call.getDurationSeconds() == null));
         return UpdatedCallResponse.from(call);
     }
 
