@@ -12,5 +12,8 @@ public interface WalletHoldRepository extends JpaRepository<WalletHold, UUID> {
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     Optional<WalletHold> findLockedByCallIdAndWallet_TenantIdAndSettledAtIsNull(UUID callId, UUID tenantId);
 
+    boolean existsByWallet_TenantIdAndSettledAtIsNull(UUID tenant);
+    java.util.List<WalletHold> findByWallet_TenantIdAndCallIdIn(UUID tenant, java.util.Collection<UUID> calls);
+
     boolean existsByCallIdAndSettledAtIsNull(UUID callId);
 }

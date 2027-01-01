@@ -24,6 +24,9 @@ import org.springframework.web.server.ResponseStatusException;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
+import com.calling.agent_server.call.repository.WorkerCapacityRepository;
+import com.calling.agent_server.wallet.repository.WalletHoldRepository;
+import org.springframework.beans.factory.annotation.Value;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -35,10 +38,17 @@ public class OutboundCallService {
     private final CallLogRepository calls;
     private final AgentProvisioner provisioner;
     private final WalletService wallet;
+    private final WorkerCapacityRepository capacity;
+    private final WalletHoldRepository holds;
+    private final boolean bulkEnabled;
     private final JsonMapper json = JsonMapper.builder().build();
 
     public OutboundCallService(UserRepository users, TenantRepository tenants, AgentRepository agents, CallLogRepository calls,
-                               AgentProvisioner provisioner, WalletService wallet) {
+                               AgentProvisioner provisioner, WalletService wallet, WorkerCapacityRepository capacity,
+                               WalletHoldRepository holds, @Value("${app.outbound.bulk-enabled:false}") boolean bulkEnabled) {
+        this.capacity = capacity;
+        this.holds = holds;
+        this.bulkEnabled = bulkEnabled;
         this.users = users;
         this.tenants = tenants;
         this.agents = agents;
@@ -50,7 +60,7 @@ public class OutboundCallService {
     @Transactional
     @PreAuthorize("hasRole('TENANT_ADMIN')")
     public InternalCallIdentityResponse initiate(String key, InitiateCallRequest request) {
-        if (key == null || !key.matches("[A-Za-z0-9._-]{1,128}")) {
+        if (key == null || key.startsWith("batch.") || !key.matches("[A-Za-z0-9._-]{1,128}")) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Supply a valid Idempotency-Key");
         }
 
@@ -79,7 +89,15 @@ public class OutboundCallService {
             return identity(call);
         }
 
-        var agent = agents.findByIdAndTenant_IdAndDeletedAtIsNull(request.agentId(), tenantId)
+        var prepared = prepare(tenantId, request.agentId());
+        var slot = capacityFor(tenantId, prepared.plan());
+        return identity(admit(key, request, prepared, slot, wallet.quote(tenantId)));
+    }
+
+    record Prepared(com.calling.agent_server.agent.entity.Agent agent, AgentProvisioner.Plan plan) {}
+
+    Prepared prepare(UUID tenantId, UUID agentId) {
+        var agent = agents.findByIdAndTenant_IdAndDeletedAtIsNull(agentId, tenantId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Agent unavailable"));
         if (agent.getStatus() != AgentStatus.PUBLISHED) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Agent must be published");
@@ -88,13 +106,31 @@ public class OutboundCallService {
         if (!agent.isRuntimeReady()) {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Agent runtime is not provisioned. Republish the agent.");
         }
+        return new Prepared(agent, plan);
+    }
+
+    com.calling.agent_server.call.entity.WorkerCapacity capacityFor(UUID tenant, AgentProvisioner.Plan plan) {
+        if (!bulkEnabled) return null;
+        String worker = plan.route().workerId();
+        capacity.ensureConfiguredWorker(worker);
+        var slot = capacity.findLockedByWorkerId(worker).orElseThrow();
+        if (holds.existsByWallet_TenantIdAndSettledAtIsNull(tenant) || slot.busy() || calls.hasOpenWorkerHold(worker)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "An outbound call is already in progress");
+        }
+        return slot;
+    }
+
+    CallLog admit(String key, InitiateCallRequest request, Prepared prepared,
+                  com.calling.agent_server.call.entity.WorkerCapacity slot, WalletService.Quote quote) {
+        var agent = prepared.agent();
+        var plan = prepared.plan();
         var route = plan.route();
 
         var call = new CallLog(agent, CallDirection.OUTBOUND);
         call.setFromNumber(route.callerNumber());
         call.setToNumber(request.toNumber());
-        call.setCustomerName(customer);
-        call.setCompanyName(company);
+        call.setCustomerName(optionalName(request.customerName()));
+        call.setCompanyName(optionalName(request.companyName()));
         ObjectNode runtime = json.valueToTree(plan.request().runtime());
         runtime.put("agentName", plan.request().title());
         call.setMetadata(JsonNodeFactory.instance.objectNode()
@@ -103,8 +139,9 @@ public class OutboundCallService {
                 .put("outboundDispatchPending", true)
                 .set("outboundRuntime", runtime));
         calls.saveAndFlush(call);
-        wallet.reserve(call);
-        return identity(call);
+        wallet.reserve(call, quote);
+        if (slot != null) slot.occupy(call.getId());
+        return call;
     }
 
     private String optionalName(String value) {

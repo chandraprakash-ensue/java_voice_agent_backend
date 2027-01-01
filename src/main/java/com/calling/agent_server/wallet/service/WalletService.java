@@ -260,8 +260,7 @@ public class WalletService {
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
-    public void reserve(CallLog call) {
-        UUID tenant = call.getTenant().getId();
+    public Quote quote(UUID tenant) {
         WalletPricingResponse policy = pricing(settings.findForReservationBySingleton(true).orElseThrow(), tenant);
         if (!policy.enabled()) {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Outbound wallet billing is paused");
@@ -273,8 +272,19 @@ public class WalletService {
         if (!policy.currency().equals(wallet.getCurrency())) throw currencyConflict();
         if (wallet.getAvailableMinor() < amount) throw insufficient();
 
+        return new Quote(policy.currency(), rate, maxSeconds, amount);
+    }
+
+    public record Quote(String currency, long rate, int seconds, long amount) {}
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void reserve(CallLog call, Quote quote) {
+        UUID tenant = call.getTenant().getId();
+        Wallet wallet = wallets.findLockedByTenantId(tenant).orElseThrow(this::insufficient);
+        long amount = quote.amount();
+        if (wallet.getAvailableMinor() < amount) throw insufficient();
         wallet.reserve(amount);
-        WalletHold hold = holds.save(new WalletHold(call, wallet, rate, maxSeconds, amount));
+        WalletHold hold = holds.save(new WalletHold(call, wallet, quote.rate(), quote.seconds(), amount));
         transactions.save(WalletTransaction.forCall(hold, WalletTransactionKind.HOLD, amount));
     }
 

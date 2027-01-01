@@ -73,6 +73,8 @@ public class WalletHold {
         return amountMinor;
     }
 
+    public Long getChargedMinor() { return chargedMinor; }
+
     public void settle(long charged) {
         this.chargedMinor = charged;
         this.settledAt = Instant.now();

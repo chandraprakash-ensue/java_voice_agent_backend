@@ -20,6 +20,7 @@ import java.util.LinkedHashMap;
 @Component
 public class OutboundDispatcher {
     private static final Logger log = LoggerFactory.getLogger(OutboundDispatcher.class);
+    private final DispatchClaims claims;
     private final CallLogRepository calls;
     private final InternalWorkerRegistry workers;
     private final String token;
@@ -28,7 +29,8 @@ public class OutboundDispatcher {
             .connectTimeout(Duration.ofSeconds(3)).build();
 
     public OutboundDispatcher(CallLogRepository calls, InternalWorkerRegistry workers,
-                              @Value("${JAVA_DISPATCH_TOKEN:}") String token) {
+                              @Value("${JAVA_DISPATCH_TOKEN:}") String token, DispatchClaims claims) {
+        this.claims = claims;
         this.calls = calls;
         this.workers = workers;
         this.token = token;
@@ -40,9 +42,12 @@ public class OutboundDispatcher {
             return;
         }
         for (var call : calls.findPendingOutbound()) {
+            var claim = claims.claim(call);
+            if (claim == null) continue;
             var route = workers.outboundRoute(call.getTenantId(), call.getAgentId());
             if (route.isEmpty() || !route.get().workerId().equals(call.getWorkerId())
                     || !route.get().callerNumber().equals(call.getFromNumber())) {
+                claims.complete(call, claim, false);
                 continue;
             }
             var body = new LinkedHashMap<String, Object>();
@@ -55,6 +60,7 @@ public class OutboundDispatcher {
             body.put("customer_name", call.getCustomerName());
             body.put("company_name", call.getCompanyName());
             if (call.getRuntime() == null) {
+                claims.complete(call, claim, false);
                 log.warn("Outbound call {} has no provisioned runtime", call.getId());
                 continue;
             }
@@ -69,10 +75,11 @@ public class OutboundDispatcher {
                         .header("Authorization", "Bearer " + token)
                         .header("Content-Type", "application/json")
                         .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body))).build();
-                var result = http.send(request, HttpResponse.BodyHandlers.discarding());
+                var result = http.send(request, HttpResponse.BodyHandlers.ofString());
                 if (result.statusCode() == 202) {
-                    calls.acknowledgeOutbound(call.getId());
+                    claims.complete(call, claim, call.getId().toString().equals(json.readTree(result.body()).path("callId").asText()));
                 } else {
+                    if (result.statusCode() < 500 && result.statusCode() != 429) claims.complete(call, claim, false);
                     log.warn("Outbound dispatch for {} returned HTTP {}", call.getId(), result.statusCode());
                 }
             } catch (IOException e) {

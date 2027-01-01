@@ -131,6 +131,11 @@ public class SecurityConfig {
 
                         .requestMatchers(HttpMethod.POST, "/api/v1/auth/verification/*/send",
                                 "/api/v1/auth/verification/*/confirm").hasRole("TENANT_ADMIN")
+                        .requestMatchers(HttpMethod.GET, "/api/v1/call-batches", "/api/v1/call-batches/**").hasRole("TENANT_ADMIN")
+                        .requestMatchers(HttpMethod.POST, "/api/v1/call-batches", "/api/v1/call-batches/*/pause",
+                                "/api/v1/call-batches/*/resume", "/api/v1/call-batches/*/cancel").hasRole("TENANT_ADMIN")
+                        .requestMatchers(HttpMethod.GET, "/api/v1/admin/tenants/*/call-batches",
+                                "/api/v1/admin/tenants/*/call-batches/**").hasRole("SUPER_ADMIN")
                         .requestMatchers(HttpMethod.GET, "/api/v1/calls", "/api/v1/calls/**").hasRole("TENANT_ADMIN")
                         .requestMatchers(HttpMethod.POST, "/api/v1/calls").hasRole("TENANT_ADMIN")
                         .requestMatchers(HttpMethod.GET, "/api/v1/plans", "/api/v1/plans/*").hasRole("TENANT_ADMIN")
